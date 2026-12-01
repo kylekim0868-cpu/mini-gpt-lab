@@ -9,3 +9,7 @@ __pycache__/
 data/*.txt
 data/*.jsonl
 data/*.png
+
+# 규모별 생성 vocabulary, 개인 환경
+data/nsmc_bpe_vocab_basic.json
+.env
