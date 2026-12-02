@@ -11,6 +11,7 @@ train은 이 두 함수로 "가장 자주 붙어 나오는 pair를 새 token으�
 """
 import json
 from pathlib import Path
+from collections import Counter
 
 PAD_TOKEN, UNK_TOKEN, BOS_TOKEN, EOS_TOKEN = "<pad>", "<unk>", "<bos>", "<eos>"
 SPECIAL_TOKENS = [PAD_TOKEN, UNK_TOKEN, BOS_TOKEN, EOS_TOKEN]
@@ -29,7 +30,8 @@ def get_pair_counts(ids: list[int]) -> dict[tuple[int, int], int]:
 
     힌트: zip(ids, ids[1:])를 쓰면 인접 쌍을 순회할 수 있습니다.
     """
-    raise NotImplementedError("get_pair_counts를 구현하세요.")
+
+    return Counter(zip(ids, ids[1:]))
 
 
 def merge_pair(ids: list[int], pair: tuple[int, int], new_id: int) -> list[int]:
@@ -45,7 +47,19 @@ def merge_pair(ids: list[int], pair: tuple[int, int], new_id: int) -> list[int]:
     - 왼쪽부터 훑으면서 매칭되면 두 칸을 건너뜁니다. 겹쳐서 치환하면 안 됩니다.
     - 입력 리스트를 제자리에서 수정하지 말고 새 리스트를 반환하세요.
     """
-    raise NotImplementedError("merge_pair를 구현하세요.")
+
+    res = list()
+    i = int()
+
+    while i < len(ids):
+        if i+1 < len(ids) and ids[i] == pair[0] and ids[i+1] == pair[1]:
+            res.append(new_id)
+            i += 2
+        else:
+            res.append(ids[i])
+            i += 1
+    
+    return res
 
 
 class BPETokenizer:
@@ -96,7 +110,22 @@ class BPETokenizer:
         self._init_special_tokens()
         ids = [b + BYTE_OFFSET for b in corpus.encode("utf-8")]
         while len(self.id_to_token) < self.vocab_size:
-            raise NotImplementedError("BPETokenizer.train의 병합 루프를 구현하세요.")
+
+            pari_counts = get_pair_counts(ids)
+            if pari_counts == dict():
+                break
+
+            max_pari_counts = max(pari_counts, key=lambda p: (pari_counts[p], -p[0], -p[1]))
+            if pari_counts[max_pari_counts] < 2:
+                break
+
+            new_id = len(self.id_to_token)
+            new_bytes = self.id_to_token[max_pari_counts[0]] + self.id_to_token[max_pari_counts[1]]
+            self.id_to_token[new_id] = new_bytes
+            self.token_to_id[new_bytes] = new_id
+            self.merges.append(max_pari_counts)
+
+            ids = merge_pair(ids, max_pari_counts, new_id)
         return self
 
     def save(self, path):
