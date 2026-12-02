@@ -53,6 +53,20 @@ def merge_pair(ids: list[int], pair: tuple[int, int], new_id: int) -> list[int]:
     - 왼쪽부터 훑으면서 매칭되면 두 칸을 건너뜁니다. 겹쳐서 치환하면 안 됩니다.
     - 입력 리스트를 제자리에서 수정하지 말고 새 리스트를 반환하세요.
     """
+    result = []
+    # while문을 사용하여 i(인덱스)를 제어하기 편하도록 한다.
+    # i가 ids의 길이을 초과하면 while문 종료
+    i = 0
+    while i<len(ids):
+        # ids의 인접한 쌍이 pair와 일치한다면 result배열에 new_id 추가
+        if i<len(ids)-1 and pair == (ids[i], ids[i+1]):
+            result.append(new_id)
+            i += 2
+        # ids의 인접한 쌍이 pair와 일치하지 않는다면 result 배열에 인접한 쌍 중에 앞의 원소를 result배열에 append()
+        else: 
+            result.append(ids[i])
+            i += 1
+    return result
     raise NotImplementedError("merge_pair를 구현하세요.")
 
 
