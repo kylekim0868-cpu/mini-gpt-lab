@@ -29,6 +29,14 @@ def get_pair_counts(ids: list[int]) -> dict[tuple[int, int], int]:
 
     힌트: zip(ids, ids[1:])를 쓰면 인접 쌍을 순회할 수 있습니다.
     """
+    counts = {}
+    for pair in zip(ids, ids[1:]):
+        # (✘) 이렇게 작성하면 KeyError를 반환한다. 해당 키가 counts 딕셔너리에 존재하지 않기 때문에
+        # counts[pair] += 1
+        # (o) get()함수를 사용해 해당 키가 없다면 인자의 키를 지정해준다.
+        counts[pair] = counts.get(pair, 0)+1
+    return counts
+
     raise NotImplementedError("get_pair_counts를 구현하세요.")
 
 
