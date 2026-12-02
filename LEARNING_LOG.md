@@ -132,3 +132,55 @@
    - 시작 위치가 촘촘해져서 샘플 수가 늘고, 이웃한 샘플끼리 `max_length - stride`개 token이 겹친다. 같은 token을 여러 번 보게 되어 데이터는 늘지만 중복이 많아진다. `stride == max_length`면 겹침 없이 모든 token을 한 번씩 쓰고, `stride`가 더 크면 건너뛰는 token이 생긴다.
 3. token embedding과 position embedding은 각각 무엇을 표현하는가?
    - token embedding은 "어떤 token인가"를 나타내는 벡터로, token ID마다 학습되는 `(vocab_size, emb_dim)` 표의 한 행이다. position embedding은 "문장에서 몇 번째 자리인가"를 나타내는 벡터로, 위치 0~`context_length - 1`마다 한 행이 있다. attention만으로는 순서를 모르기 때문에 두 벡터를 더해서, 같은 token이라도 위치가 다르면 다른 입력이 되게 한다.
+
+## Day 4 - 2026-12-02
+
+### 오늘 직접 구현한 것
+
+- `scaled_dot_product_attention`: `queries`와 `transpose(-1, -2)`로 마지막 두 축을 바꾼 `keys`를 곱해 score를 만들고, mask가 있으면 True 칸을 `masked_fill`로 `-inf`로 채움. `sqrt(D)`로 나눈 뒤 마지막 축으로 softmax해서 `attn_weights`를 구하고, `values`와 곱해 `context_vec`을 만듦. dropout이 있으면 dropout을 거친 weight로 가중합하고, 반환하는 `attn_weights`는 dropout 전 값
+
+### 오늘 확인한 shape와 수식
+
+- 입력/출력 shape: `queries`, `keys`, `values`는 W_query, W_key, W_value를 거친 `(B, T, D)` (Day 5에서는 `(B, H, T, D)`). score와 `attn_weights`는 `(..., T, T)`, `context_vec`은 `(..., T, D)`. mask는 `(T, T)` bool이고 앞쪽 축으로 broadcast됨
+- 손으로 확인한 계산:
+  - `x = [[1, 0], [0, 1], [1, 1]]`을 q, k, v에 모두 넣으면 score는 `[[1, 0, 1], [0, 1, 1], [1, 1, 2]] / √2`
+  - 0번 행: `softmax([1, 0, 1] / √2)` = `[0.4011, 0.1978, 0.4011]`로 함수 결과와 같음
+  - causal mask (T=4): 행 i = query i, 열 j = key j. j > i인 칸만 True
+- 반드시 성립해야 하는 조건:
+  - `attn_weights`의 각 행 합 = 1 (softmax는 마지막 축)
+  - mask가 True인 미래 칸의 weight = 0, 첫 token은 자기 자신에게 weight 1
+  - 뒤쪽 token을 바꿔도 앞쪽 출력은 그대로 (정보 누출 없음)
+  - 4차원 입력은 head별로 따로 계산한 결과와 같음 → transpose는 음수 축으로 마지막 두 축만
+  - 반환하는 weight는 dropout 전 값
+  - mask로 `-inf`를 먼저 채우고 나중에 `√D`로 나눠도 `-inf ÷ 양수 = -inf`라 결과가 같음
+
+### 막힌 지점과 해결 과정
+
+- 증상: `pytest tests/test_attention_practice.py`가 테스트를 모으기 전에 `ModuleNotFoundError: No module named 'torch'`로 멈춤. 프롬프트에는 `(gpt-lab)`이 떠 있었음
+- 내가 세운 가설: 따로 세우지 않고 AI에 출력을 보여 줌
+- 시도 1: 출력 첫 줄이 `Python 3.14.7`, `/Library/Frameworks/Python.framework/...`였음 → gpt-lab 환경이 아니라 시스템 Python의 pytest가 PATH에서 먼저 잡힌 것. `python -m pytest`로 실행하니 gpt-lab 환경의 pytest로 돌아가서 10개 통과
+- 시도 2: 없음
+- 해결 또는 다음 확인 항목:
+  - 앞으로 테스트는 `python -m pytest ...`로 실행. 이상하면 `which -a python pytest`로 첫 줄이 gpt-lab 환경인지 확인
+  - AI 검토에서 첫 줄에 같은 matmul이 조건 표현식 양쪽에 두 번 들어가 길다는 의견을 받음. score를 먼저 계산하고 `if`로 mask를 적용하면 읽기 쉬움 (동작은 같아서 그대로 커밋)
+  - Day 5의 `self.mask`는 0/1 float라서 `masked_fill`에 넘기기 전에 bool로 바꿔야 함
+
+### 참고 기록
+
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| AI (Claude) | Day 4에서 구현할 것 설명 (4단계, 입출력 shape, 자주 하는 실수, PyTorch API 이름) | `pytest tests/test_attention_practice.py` 10개 통과 |
+| AI (Claude) | q, k, v가 W를 거친 값인지, mask가 True/False bool인지 | docstring과 테스트의 `causal()`(`dtype=torch.bool`, `diagonal=1`)로 확인 |
+| AI (Claude) | pytest `ModuleNotFoundError: torch` 원인 (시스템 Python의 pytest가 실행됨) | `python -m pytest`로 gpt-lab 환경에서 실행해 통과 |
+| AI (Claude) | 구현 검토 (축, mask와 나누기 순서, dropout, 가독성) | 0번 행 손 계산, `F.scaled_dot_product_attention`과 4D causal 비교, dropout p=0.5, MPS 결과 비교 (AI가 실행해 보여 줌), `selfcheck --day 4` 통과 |
+
+구현 코드는 직접 작성함.
+
+### 코드 없이 답할 질문 3개
+
+1. attention score의 (i, j)는 무엇을 뜻하는가?
+   - i번째 token의 query와 j번째 token의 key를 내적한 값이다. i번째 token이 j번째 token을 얼마나 참고할지 나타내는 정규화 전 점수로, 클수록 softmax 뒤 weight가 커져서 i번째 출력에 j번째 value가 많이 섞인다.
+2. score를 sqrt(head_dim)으로 나누는 이유는 무엇인가?
+   - 내적은 D개 곱의 합이라 D가 클수록 값의 크기가 커진다 (성분이 평균 0, 분산 1이면 분산이 약 D). 그대로 softmax하면 한 칸에 weight가 거의 1로 몰리고 나머지는 0에 가까워져서 gradient가 아주 작아지고 학습이 잘 안 된다. `√D`로 나누면 분산이 1 근처로 유지된다.
+3. causal mask의 대각선을 가리면 안 되는 이유는 무엇인가?
+   - 대각선(i, i)은 미래가 아니라 현재 token 자신이다. i번째 위치는 0~i번째 token을 볼 수 있어야 한다. 대각선까지 가리면 첫 token(0번 행)은 볼 수 있는 칸이 하나도 없어서 행 전체가 `-inf`가 되고, softmax가 0/0이 되어 nan이 나온다 (대각선까지 가린 mask로 돌리면 0번 행이 전부 nan인 것 확인).
