@@ -84,3 +84,51 @@
    - token마다 따로 글자로 바꾸지 않고, 모든 token의 byte를 먼저 이어 붙인 다음 한 번에 UTF-8로 decode하기 때문이다. 한 글자의 3 byte가 token 경계에서 갈라져도 이어 붙이면 다시 온전한 3 byte가 된다.
 3. BPE 학습은 한 번 반복할 때 무엇을 고르고 어디에 기록하며, 언제 멈추는가?
    - 인접한 쌍 중 가장 많이 나온 쌍을 고른다(빈도가 같으면 ID가 작은 쪽). 새 ID를 붙여 `id_to_token`, `token_to_id`에 등록하고 `merges`에 순서대로 추가한다. vocab이 `vocab_size`에 닿거나, 쌍이 없거나, 최대 빈도가 2 미만이면 멈춘다.
+
+## Day 3 - 2026-12-02
+
+### 오늘 직접 구현한 것
+
+- `GPTDatasetV1.__init__`: `while`로 시작 위치 `i`를 0부터 `stride`씩 옮기면서, input은 `token_ids[i:i+max_length]`, target은 한 칸 뒤인 `token_ids[i+1:i+max_length+1]`로 잘라 `torch.tensor`로 바꿔 각 리스트에 추가
+
+### 오늘 확인한 shape와 수식
+
+- 입력/출력 shape: `token_ids`는 길이 n인 `list[int]`. 샘플 하나는 input, target 모두 `(max_length,)` LongTensor. DataLoader 배치는 `(batch_size, max_length)` 두 개
+- 손으로 확인한 계산:
+  - token 33개, `max_length` 8, `stride` 8: 시작 0, 8, 16, 24 → 4개. 시작 24의 target은 25~32. 시작 32는 target에 40번이 필요해서 빠짐
+  - token 10개, `max_length` 4: `stride` 2 → 시작 0, 2, 4 (3개), `stride` 4 → 0, 4 (2개), `stride` 6 → 0 (1개)
+  - token 4개, `max_length` 4 → target을 채울 수 없어서 0개
+  - Smoke BPE tokenizer로 만든 token 701개, `max_length` 32: `stride` 16 → 42개, `stride` 32 → 21개
+- 반드시 성립해야 하는 조건:
+  - `target[k] == input[k+1]` (한 칸 밀림)
+  - 마지막 샘플도 target 끝인 `i + max_length` 위치의 token이 있어야 함 → 반복 조건 `i + max_length < len(token_ids)`
+  - token이 `max_length`개 이하면 샘플이 0개
+  - dtype은 `torch.long`
+
+### 막힌 지점과 해결 과정
+
+- 증상: TODO 주석만 보고는 무엇을 구현해야 하는지 감이 안 옴
+- 내가 세운 가설: 따로 세우지 않고 AI에 무엇을 구현하는지 설명을 요청함
+- 시도 1: 설명을 듣고 "시작 위치를 `stride`씩 옮기며 input과 한 칸 밀린 target을 잘라 tensor로 추가"로 정리. 반복을 어디까지 돌릴지는 33개 예시(시작 24는 되고 32는 안 됨)를 기준으로 `i + max_length < len(token_ids)`로 정함. Day 2 `merge_pair`처럼 `while`로 `i`를 직접 옮김
+- 시도 2: 없음. 작성 후 Day 3 테스트 6개 통과
+- 해결 또는 다음 확인 항목:
+  - AI 검토에서 `i = int()`보다 `i = 0`이 읽기 쉽다는 의견을 받음 (동작은 같음)
+  - `stride`가 0이면 `while`은 무한 루프, `range(..., stride)`는 바로 `ValueError`. 노트북은 `stride=ctx`라 지금은 문제없음
+
+### 참고 기록
+
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| AI (Claude) | Day 3에서 구현할 것 설명 (시작 위치·input·target 표, 반복 끝을 정하는 방법) | `pytest tests/test_dataset.py` 6개 통과 |
+| AI (Claude) | 구현 검토 (종료 조건, 슬라이스, `stride` 0일 때 `while`과 `range` 차이) | 여러 (n, `max_length`, `stride`) 조합과 Smoke BPE tokenizer로 샘플 수를 손 계산과 비교 (AI가 실행해 보여 줌), `selfcheck --day 3` 통과 |
+
+구현 코드는 직접 작성함.
+
+### 코드 없이 답할 질문 3개
+
+1. input과 target이 한 칸 차이인 이유는 무엇인가?
+   - GPT는 지금까지 본 token으로 다음 token을 맞히는 모델이다. target을 한 칸 밀어 두면 input의 k번째 위치까지 본 상태에서 정답이 `target[k]`(= 다음 token)가 되어, 샘플 하나로 `max_length`개의 다음 token 예측 문제를 한 번에 만든다.
+2. stride를 max_length보다 작게 하면 샘플 수와 겹침이 어떻게 달라지는가?
+   - 시작 위치가 촘촘해져서 샘플 수가 늘고, 이웃한 샘플끼리 `max_length - stride`개 token이 겹친다. 같은 token을 여러 번 보게 되어 데이터는 늘지만 중복이 많아진다. `stride == max_length`면 겹침 없이 모든 token을 한 번씩 쓰고, `stride`가 더 크면 건너뛰는 token이 생긴다.
+3. token embedding과 position embedding은 각각 무엇을 표현하는가?
+   - token embedding은 "어떤 token인가"를 나타내는 벡터로, token ID마다 학습되는 `(vocab_size, emb_dim)` 표의 한 행이다. position embedding은 "문장에서 몇 번째 자리인가"를 나타내는 벡터로, 위치 0~`context_length - 1`마다 한 행이 있다. attention만으로는 순서를 모르기 때문에 두 벡터를 더해서, 같은 token이라도 위치가 다르면 다른 입력이 되게 한다.
