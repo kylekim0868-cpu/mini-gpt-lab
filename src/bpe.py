@@ -141,6 +141,7 @@ class BPETokenizer:
             ids = merge_pair(ids, best_pair, new_id)
             # 자주 나온 Pair의 Bytes를 합쳐서 새로운 ID에 값으로 할당
             self.id_to_token[new_id] = (self.id_to_token[best_pair[0]]+ self.id_to_token[best_pair[1]])
+            # 병합된 토큰에 새로운 ID 부여
             self.token_to_id[(self.id_to_token[best_pair[0]]+ self.id_to_token[best_pair[1]])] = new_id
             # 병합 과정을 기록하는 self.merges에 Key = best_pair / Value = new_id ex) (a,a): 260
             self.merges.append(best_pair)
