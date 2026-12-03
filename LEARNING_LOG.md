@@ -184,3 +184,57 @@
    - 내적은 D개 곱의 합이라 D가 클수록 값의 크기가 커진다 (성분이 평균 0, 분산 1이면 분산이 약 D). 그대로 softmax하면 한 칸에 weight가 거의 1로 몰리고 나머지는 0에 가까워져서 gradient가 아주 작아지고 학습이 잘 안 된다. `√D`로 나누면 분산이 1 근처로 유지된다.
 3. causal mask의 대각선을 가리면 안 되는 이유는 무엇인가?
    - 대각선(i, i)은 미래가 아니라 현재 token 자신이다. i번째 위치는 0~i번째 token을 볼 수 있어야 한다. 대각선까지 가리면 첫 token(0번 행)은 볼 수 있는 칸이 하나도 없어서 행 전체가 `-inf`가 되고, softmax가 0/0이 되어 nan이 나온다 (대각선까지 가린 mask로 돌리면 0번 행이 전부 nan인 것 확인).
+
+## Day 5 - 2026-12-03
+
+### 오늘 직접 구현한 것
+
+- `MultiHeadAttention.forward`: x를 W_query, W_key, W_value에 통과시킨 뒤 `view`로 `(B, T, H, D)`로 나누고 `transpose(1, 2)`로 head 축을 앞으로 보냄. `causal_mask`가 True면 `self.mask.bool()[:T, :T]`, 아니면 `None`을 mask로 씀. Day 4 `scaled_dot_product_attention`을 `self.dropout`과 함께 한 번 호출하고, `transpose(1, 2)` → `contiguous()` → `view`로 head를 다시 합친 뒤 `out_proj`를 통과시킴. `return_attention_weights`면 weight도 같이 반환
+
+### 오늘 확인한 shape와 수식
+
+- 입력/출력 shape:
+  - x `(B, T, d_in)` → W_query, W_key, W_value `(B, T, d_out)` → view `(B, T, H, D)` → transpose `(B, H, T, D)`
+  - mask: `self.mask`는 `(context_length, context_length)` 0/1 float → `.bool()`로 True/False, `[:T, :T]`로 `(T, T)`. score `(B, H, T, T)`에 broadcast됨
+  - attention 결과: `context_vec` `(B, H, T, D)`, `attn_weights` `(B, H, T, T)`
+  - 결합: transpose `(B, T, H, D)` → contiguous → view `(B, T, d_out)` → out_proj `(B, T, d_out)`
+- 손으로 확인한 계산: token 3개 `a=[0,1,2,3]`, `b=[10,11,12,13]`, `c=[20,21,22,23]`, d_out=4, H=2, D=2
+  - 맞는 방법 (view `(B, T, H, D)` → transpose): head 0 = `[[0,1], [10,11], [20,21]]`, head 1 = `[[2,3], [12,13], [22,23]]`. 각 head가 모든 token의 같은 feature 구간을 가짐
+  - 바로 view `(B, H, T, D)`: head 0 = `[[0,1], [2,3], [10,11]]`. shape는 맞지만 a의 뒷부분이 "token 1"로, b의 앞부분이 "token 2"로 들어가서 token과 head가 섞임
+- 반드시 성립해야 하는 조건:
+  - 출력 `(B, T, d_out)`, weight `(B, H, T, T)`. d_in과 d_out이 달라도 됨
+  - weight 각 행 합 = 1, 미래 칸 weight = 0, 대각선은 가리지 않음
+  - 뒤쪽 token을 바꿔도 앞쪽 출력은 그대로. `causal_mask=False`면 미래도 봄
+  - Day 4 함수 한 번 호출 결과 = head마다 feature 구간을 잘라 for문으로 따로 계산한 결과
+  - 같은 가중치를 넣은 `nn.MultiheadAttention`과 출력, head별 weight가 같음
+  - dropout은 train 모드에서만 적용되고 eval 모드에서는 결과가 고정됨
+  - `self.mask`는 buffer라서 모델을 `.to("mps")`로 옮기면 같이 옮겨짐
+
+### 막힌 지점과 해결 과정
+
+- 증상: head 분리 3줄은 먼저 썼는데, mask 단계에서 막힘. docstring에는 "`self.mask`를 bool로 바꿔 `[:T, :T]`만 사용"이라고 돼 있는데 `forward` 인자에는 `causal_mask`만 있어서 `self.mask`가 어디 있는지, 둘이 무슨 관계인지, bool로 어떻게 바꾸는지 몰랐음
+- 내가 세운 가설: 따로 세우지 않고 AI에 질문함
+- 시도 1: `__init__`의 `self.register_buffer("mask", torch.triu(...))`가 `self.mask`를 만든다는 것을 확인. `causal_mask`는 mask를 쓸지 말지 정하는 True/False 스위치이고, `self.mask`가 실제로 가릴 칸이 적힌 텐서. 작은 `triu` 텐서에 `.bool()`과 `[:2, :2]`를 해 보고 결과를 확인한 뒤 구현해서 12개 통과
+- 시도 2: 없음
+- 해결 또는 다음 확인 항목:
+  - 결합할 때 matmul로 새로 나온 `(B, H, T, D)`를 transpose하면 메모리가 연속이 아니라서 바로 view하면 RuntimeError가 남. docstring의 "자주 하는 실수"를 보고 처음부터 `contiguous()`를 넣음 (에러가 나는 것과 `contiguous()` 뒤에는 되는 것을 AI가 작은 텐서로 실행해 보여 줌)
+  - AI 검토에서 `x.shape[0]`, `x.shape[1]`이 다섯 번 반복되니 맨 위에서 `B, T, _ = x.shape`로 받고, `querys`를 Day 4 함수 인자 이름인 `queries`로 바꾸면 읽기 쉽다는 의견을 받음 (동작은 같아서 그대로 커밋)
+
+### 참고 기록
+
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| AI (Claude) | Day 5에서 구현할 것 설명 (6단계 shape 표, head 분리 원리, mask 준비, 한 번 호출로 되는 이유, contiguous) | `python -m pytest tests/test_attention.py` 12개 통과 |
+| AI (Claude) | `self.mask`가 생기는 위치(`register_buffer`), `causal_mask`와의 차이, `.bool()`과 `[:T, :T]` 사용법 | `src/attention.py`의 `__init__` 확인, 작은 `triu` 텐서로 `.bool()`과 슬라이싱 결과 확인 (AI가 실행해 보여 줌) |
+| AI (Claude) | 구현 검토 (가독성) | `nn.MultiheadAttention` 비교, head별 for문 비교, T=context_length와 T=1, dropout 0.5 eval/train, MPS 결과 비교 (AI가 실행해 보여 줌), `selfcheck --day 5` 통과 |
+
+구현 코드는 직접 작성함.
+
+### 코드 없이 답할 질문 3개
+
+1. Day 4의 attention 함수를 head마다 반복 호출하지 않고 한 번에 쓸 수 있는 이유는 무엇인가?
+   - Day 4 함수는 matmul, mask, softmax를 마지막 두 축에만 적용하고 앞의 축은 batch처럼 다룬다. 그래서 `(B, H, T, D)`를 넣으면 B×H개의 `(T, D)` attention을 서로 섞지 않고 한 번에 계산한다. head마다 for문으로 따로 계산한 결과와 같은 것을 확인했다. for문보다 큰 행렬곱 한 번이 GPU에서 빠르다.
+2. multi-head attention은 Q, K, V를 여러 head로 나누고 다시 합쳐 무엇을 얻으려 하는가?
+   - head 하나면 token마다 softmax 한 번으로 볼 곳을 정해야 해서 한 가지 관계밖에 담지 못한다. d_out을 H개 구간으로 나누면 각 head가 다른 부분공간에서 따로 attention해서 서로 다른 관계를 동시에 볼 수 있다. H×D = d_out이라 계산량은 head 하나일 때와 비슷하다. 합친 뒤 out_proj로 head들의 결과를 섞는다.
+3. transpose 후 view 전에 contiguous()가 필요한 이유는 무엇인가?
+   - view는 데이터를 복사하지 않고 같은 메모리를 다른 shape으로 읽는다. 그래서 원소가 새 shape 순서대로 메모리에 놓여 있어야 한다. transpose는 데이터를 옮기지 않고 축을 읽는 순서(stride)만 바꾸기 때문에 결과가 메모리상 연속이 아니고, 그대로 view하면 RuntimeError가 난다. contiguous()가 새 순서대로 복사해 연속 메모리로 만들어 준다. (reshape는 필요하면 알아서 복사한다.)
