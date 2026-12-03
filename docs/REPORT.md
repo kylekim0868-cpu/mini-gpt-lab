@@ -1,0 +1,115 @@
+# REPORT — mini GPT LLM 구현
+
+코드를 길게 복사하지 말고, 구현할 때 판단한 내용과 검증 근거를 작성합니다.
+
+## 0. 반·팀원
+
+| 반 | 팀명 | 팀원 | 구현·리뷰 방식 |
+|---|---|---|---|
+|301|3조|김영민|구현: Day별 TODO 코드 구현 / 리뷰: Day별 코어타임 때 LEARNING_LOG.md, REPORT.md파일로 리뷰|
+|301|3조|김민희|구현: Day별 TODO 코드 구현 / 리뷰: Day별 코어타임 때 LEARNING_LOG.md, REPORT.md파일로 리뷰|
+|301|3조|백찬|구현: Day별 TODO 코드 구현 / 리뷰: Day별 코어타임 때 LEARNING_LOG.md, REPORT.md파일로 리뷰|
+
+---
+
+## 1. 전체 흐름
+
+text -> token -> Dataset -> attention -> GPT -> loss·classification이 어떻게 연결되는지 설명합니다.
+대표 tensor 상태는 `python tools/selfcheck.py --day 7 --trace`로 확인할 수 있습니다.
+
+```text
+text
+-> UTF-8 bytes / BPE token IDs
+-> next-token Dataset (input, target)        (B, T) / (B, T)
+-> tok_emb + pos_emb                         (B, T, C)
+-> causal multi-head self-attention          (B, H, T, T) -> (B, T, C)
+-> TransformerBlock x N                      (B, T, C)
+-> final_norm -> out_head                    (B, T, V)
+-> cross entropy loss / 다음 token 생성
+-> out_head 교체 -> 마지막 non-pad 위치 logits (B, 2)
+```
+
+설명:
+
+---
+
+## 2. 핵심 구현
+
+판단한 지점과 틀리기 쉬운 부분을 씁니다.
+
+### 2.1 BPE (`get_pair_counts`, `merge_pair`, `train`)
+- `get_pair_counts()`: 인접한 Token Pair를 튜플로 구성하고 딕셔너리를 통해 등장 빈도를 계산했다. 빈도 계산 시 겹치는 Pair도 포함한다.
+- `merge_pair()`: 병합에 사용된 Token이 다시 사용되지 않도록 구현했다. 원본 리스트를 변경하지 않고 새로운 리스트를 반환하도록 했다.
+- `train()`: 가장 빈도가 높은 Pair를 선택하여 병합하고 새로운 Token을 Vocabulary에 등록한다. 목표 Vocabulary 크기에 도달하거나 병합할 Pair가 없거나 최대 빈도가 2 미만이면 학습을 종료한다.
+
+**구현 시 판단한 부분**
+
+- `merges`는 특정 Pair를 조회하기보다 학습된 병합 규칙을 순서대로 적용하기 때문에 리스트를 유지했다.
+- 초기 Vocabulary 크기와 병합 순서를 통해 새로운 Token ID를 구할 수 있으므로 `merges`에는 병합 대상인 Pair만 저장한다.
+- `encode()`에서 임의로 새로운 Token ID를 생성하면 학습된 모델의 Embedding Table 범위를 벗어날 수 있다. 따라서 학습된 Vocabulary와 병합 규칙을 유지해야 한다.
+### 2.2 Dataset (`GPTDatasetV1`)·Embedding
+### 2.3 Attention (single-head, causal multi-head)
+### 2.4 Block·GPT (LayerNorm, FeedForward, TransformerBlock, GPTModel, `calc_loss_batch`, generation)
+### 2.5 분류 (`prepare_for_classification`, `last_token_logits`)
+
+---
+
+## 3. 검증 결과
+
+### 2.1 BPE 
+    - `TestGetPairCounts`: 단위 테스트 통과
+    - `TestMergePair`: 단위 테스트 통과
+    - `TestTrain`: 손으로 계산한 병합 순서 및 Vocabulary 매핑 검증 진행
+- 전체 테스트 결과 (`python tools/selfcheck.py --all`):
+- 초기 loss와 `ln(vocab_size)` 비교: ____ vs ____
+- causal mask 확인 (mask 적용 전·후 attention matrix, 미래 token 변경 실험):
+- tiny-batch overfit: 초기 loss ____ -> 최종 loss ____ (____ step)
+
+---
+
+## 4. 규모별 실행
+
+완료하지 못한 규모는 중단한 위치, 실행 환경, 확인한 결과를 기록합니다.
+
+| 규모 | vocab | context | parameter 수 | step | 실행 범위 | train loss 변화 | validation loss 변화 |
+|---|---:|---:|---:|---:|---|---|---|
+| Smoke | 300 | 32 | | | | | |
+| Light | 1000 | 64 | | | | | |
+| Basic | 3000 | 128 | | | | | |
+
+- 실행 환경 (로컬 CPU / Colab GPU 등):
+- loss curve: (이미지 첨부)
+- 완료한 가장 큰 규모의 생성 예시 (prompt, 생성 방식, 결과):
+- 감성 분류 실행 조건 (backbone, 데이터 수, max_length, epoch):
+- 감성 분류 loss, 관찰 정확도, 예측 예시:
+
+---
+
+## 5. 오류와 해결
+
+| 증상 (오류 메시지) | 최소 입력 | 실제 tensor 상태·실패한 불변조건 | 원인 | 수정 후 검증 |
+|---|---|---|---|---|
+| | | | | |
+
+---
+
+## 6. 참고와 AI 사용
+
+AI 사용 자체는 감점 사유가 아닙니다. 사용 사실과 검증 과정을 기록합니다.
+
+| 출처 (교재 / HINTS.md 단계 / 동료 / AI) | 질문·참고 내용 | 먼저 시도한 것 | 직접 검증한 방법 |
+|---|---|---|---|
+|AI-ChatGPT|처음에는 레이블이 없는 데이터로 학습한다는 것이 정답 없이 학습한다는 의미라고 생각했다. 그런데 정답 없이 어떻게 Loss를 계산하고 역전파를 수행할 수 있을까?|교재 참고|AI 대답: 정답을 먼저 구성하고, 다음 토큰을 정확하게 예측하기 위해 학습하는 과정에서 문맥을 파악하는 능력이 형성|
+| TypeError | `merges[best_pair] = new_id` | 리스트 자료구조에 맞는 접근 | 튜플을 리스트의 인덱스로 사용 | `append()` 사용 |
+| AssertionError | `test_merges_match_hand_calculation` | Pair만 순서대로 저장 | 새로운 Token ID까지 함께 저장 | `merges.append(best_pair)`로 변경 |
+| ValueError: max() iterable argument is empty | 빈 `counts` | 병합 가능한 Pair가 존재해야 함 | 빈 딕셔너리에 `max()` 호출 | `max()` 호출 전 빈 값 검사 |
+| 병합 횟수 불일치 (기대 3회, 실제 7회) | 최대 빈도 1 | 빈도 2 미만이면 중단 | 종료 조건 누락 | 빈도 검사 조건 추가 |
+| KeyError: b'aaab' | `token_to_id[b"aaab"]` | 양방향 Vocabulary 매핑 유지 | 역방향 매핑 누락 또는 오류 | `token_to_id` 갱신 필요 |
+
+---
+
+## 7. 회고
+
+- 이해한 개념:
+- 남은 질문:
+- 다시 구현할 때 확인할 것:
