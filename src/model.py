@@ -93,7 +93,18 @@ class TransformerBlock(nn.Module):
         각 경로에 들어가기 직전의 x를 shortcut으로 보관했다가 마지막에 더합니다.
         shortcut을 빼도 shape 테스트는 통과하지만 residual 테스트에서 잡힙니다.
         """
-        raise NotImplementedError("TransformerBlock.forward를 구현하세요.")
+
+        att_out = self.norm1(x)
+        att_out = self.att(att_out)
+        att_out = self.drop_shortcut(att_out)
+        x = x + att_out
+
+        ffn_out = self.norm2(x)
+        ffn_out = self.ff(ffn_out)
+        ffn_out = self.drop_shortcut(ffn_out)
+        x = x + ffn_out
+
+        return x
 
 
 class GPTModel(nn.Module):
