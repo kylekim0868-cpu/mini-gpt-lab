@@ -238,3 +238,63 @@
    - head 하나면 token마다 softmax 한 번으로 볼 곳을 정해야 해서 한 가지 관계밖에 담지 못한다. d_out을 H개 구간으로 나누면 각 head가 다른 부분공간에서 따로 attention해서 서로 다른 관계를 동시에 볼 수 있다. H×D = d_out이라 계산량은 head 하나일 때와 비슷하다. 합친 뒤 out_proj로 head들의 결과를 섞는다.
 3. transpose 후 view 전에 contiguous()가 필요한 이유는 무엇인가?
    - view는 데이터를 복사하지 않고 같은 메모리를 다른 shape으로 읽는다. 그래서 원소가 새 shape 순서대로 메모리에 놓여 있어야 한다. transpose는 데이터를 옮기지 않고 축을 읽는 순서(stride)만 바꾸기 때문에 결과가 메모리상 연속이 아니고, 그대로 view하면 RuntimeError가 난다. contiguous()가 새 순서대로 복사해 연속 메모리로 만들어 준다. (reshape는 필요하면 알아서 복사한다.)
+
+## Day 6 - 2026-12-03
+
+### 오늘 직접 구현한 것
+
+- `LayerNorm.forward`: 마지막 축(`dim=-1`, `keepdim=True`)으로 평균과 분산(`unbiased=False`)을 구하고 `scale * (x - mean) / sqrt(var + eps) + shift`를 반환
+- `FeedForward.__init__`: `self.layers`를 `nn.Sequential(Linear(C, 4C), GELU(), Linear(4C, C))`로 정의
+- `TransformerBlock.forward`: pre-LN + shortcut. `norm1 → att → drop_shortcut`의 결과를 x에 더하고, 그 x로 `norm2 → ff → drop_shortcut`의 결과를 다시 더함
+
+### 오늘 확인한 shape와 수식
+
+- 입력/출력 shape:
+  - LayerNorm: x `(B, T, C)` → mean, var `(B, T, 1)` → 출력 `(B, T, C)`. scale, shift `(C,)`는 마지막 축으로 broadcast됨
+  - FeedForward: `(B, T, C)` → Linear `(B, T, 4C)` → GELU `(B, T, 4C)` → Linear `(B, T, C)`. Linear는 마지막 축만 바꾸고 `(B, T)`는 batch처럼 그대로 둠
+  - TransformerBlock: 입력과 출력 모두 `(B, T, C)`. 두 경로의 결과도 `(B, T, C)`라서 x에 그대로 더할 수 있음
+- 손으로 확인한 계산: LayerNorm(C=4), scale=1, shift=0
+  - `[1, 2, 3, 6]`: mean 3, 평균과의 차이 `[-2, -1, 0, 3]`, 제곱 합 14, var = 14/4 = 3.5, std ≈ 1.87 → 출력 ≈ `[-1.07, -0.53, 0, 1.60]`
+  - `[10, 20, 30, 40]`: mean 25, var 125 → 출력 ≈ `[-1.34, -0.45, 0.45, 1.34]`. 원래 크기가 10배 달라도 둘 다 평균 0, 표준편차 1로 들어옴
+  - `unbiased=True`(n-1로 나눔)면 var가 4.67, 166.7이 됨. 무작위 입력에서 `nn.LayerNorm`과 최대 0.048 차이가 남 (`unbiased=False`는 2.4e-7)
+  - FFN 파라미터 수: C=32일 때 32×128+128 + 128×32+32 = 8,352. C=768(GPT-2 small)이면 4,722,432
+- 반드시 성립해야 하는 조건:
+  - LayerNorm 출력은 token마다 평균 0, 표준편차 1이고 `nn.LayerNorm`과 같음. 다른 샘플의 크기와 상관없이 token마다 따로 정규화됨
+  - mean에서 `keepdim`을 빼면 `(B, T)`가 되어 보통은 RuntimeError가 남. 다만 B=1이고 T==C면 에러 없이 틀린 축으로 빼짐
+  - FFN은 비선형이고(GELU가 없으면 Linear 하나와 같음), token 사이를 섞지 않음
+  - block의 att.out_proj와 ff 마지막 Linear를 0으로 만들면 출력 = 입력. post-LN(더한 뒤 norm)이면 이 조건이 깨짐
+  - block 안에서도 causal: 뒤쪽 token을 바꿔도 앞쪽 출력은 그대로
+  - gradient가 att와 ff 양쪽 파라미터에 흐름
+  - `drop_shortcut`은 forward 한 번에 2번 호출됨. train 모드(drop_rate=0.5)에서는 두 번 결과가 다르고 eval 모드에서는 같음
+  - MPS 결과가 CPU와 같음 (최대 차이 4.8e-7)
+
+### 막힌 지점과 해결 과정
+
+- 증상: TransformerBlock 첫 구현에서 `drop_shortcut`을 빼먹었는데 Day 6 테스트 13개가 모두 통과함
+- 내가 세운 가설: 테스트가 다 통과해서 문제가 있는 줄 몰랐음
+- 시도 1: AI 검토에서 `drop_shortcut`에 forward hook을 달고 train 모드, drop_rate=0.5로 돌려 봄 → 호출 횟수 0. 테스트는 대부분 drop_rate=0이라 dropout이 있든 없든 결과가 같고, drop_rate=0.5인 테스트 하나는 `eval()` 모드라서 dropout이 꺼져 있어서 못 잡은 것
+- 시도 2: att 결과와 ff 결과 각각에 더하기 전에 `self.drop_shortcut`을 넣음 → 호출 횟수 2, train 모드에서는 두 번 결과가 다르고 eval 모드에서는 같음. 13개 통과
+- 해결 또는 다음 확인 항목:
+  - 테스트가 통과해도 docstring의 순서(`norm → att → drop_shortcut → 더하기`)를 한 단계씩 대조해 봐야 함
+  - FeedForward는 `self.layers`를 정의한 뒤 원래 있던 `raise NotImplementedError` 줄을 지우지 않아서 4개가 NotImplementedError로 실패함. AI가 찾아서 그 줄과 공백 줄을 지움
+  - LayerNorm은 mean과 var가 무엇인지부터 몰라서 AI에 물어봄. `[1, 2, 3, 6]` 예시로 평균, 분산, n과 n-1의 차이, `keepdim`이 필요한 이유를 확인한 뒤 구현함
+
+### 참고 기록
+
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| AI (Claude) | Day 6에서 구현할 것 설명 (TODO 3개, shape, `keepdim`, `unbiased=False`, pre-LN 구조, 자주 하는 실수) | `python -m pytest tests/test_model.py -k "LayerNorm or FeedForward or TransformerBlock"` 13개 통과 |
+| AI (Claude) | mean과 var의 뜻, `Tensor.mean`과 `Tensor.var`의 `dim`, `keepdim`, `unbiased` 인자 | LayerNorm 테스트 4개 통과, `[1, 2, 3, 6]` 손계산과 출력 비교, `nn.LayerNorm`과 비교 (AI가 실행해 보여 줌) |
+| AI (Claude) | FFN이 Linear 2개 + GELU인 이유, `nn.Linear`의 shape 읽는 법 | FeedForward 테스트 4개 통과, 층마다 shape 출력 (AI가 실행해 보여 줌) |
+| AI (Claude) | TransformerBlock 검토 | `drop_shortcut` 누락 발견 (hook으로 호출 횟수 확인), 고친 뒤 train/eval 비교, sublayer 0 → 출력 = 입력, causal, MPS 비교 (AI가 실행해 보여 줌), `selfcheck --day 6` 통과 |
+
+구현 코드는 직접 작성함. FeedForward에 남아 있던 `raise NotImplementedError` 줄만 AI가 지움.
+
+### 코드 없이 답할 질문 3개
+
+1. LayerNorm은 어떤 값들을 묶어 평균과 분산을 계산하며, 그 이유는 무엇인가?
+   - token 하나의 C개 feature(마지막 축)를 묶는다. token마다 자기 값만으로 정규화하니까 batch 크기나 다른 샘플, 다른 token의 영향을 받지 않는다. 그래서 생성할 때 B=1이어도 학습 때와 똑같이 동작하고, 미래 token의 정보가 통계를 통해 섞여 들어오지도 않는다. 층을 깊게 쌓아도 값의 크기가 일정하게 유지돼서 학습이 안정된다.
+2. attention과 FeedForward 중 token 사이 정보를 섞는 모듈은 무엇인가?
+   - attention이다. attention은 weight `(T, T)`로 여러 token의 value를 가중합한다. FeedForward의 Linear는 마지막 축(C)만 바꾸고 `(B, T)`는 batch처럼 다뤄서 token마다 같은 가중치로 따로 계산한다. 한 token을 바꿔도 다른 token의 FFN 출력은 그대로다.
+3. shortcut(residual) 연결에서 입력과 변환 결과가 같은 표현 크기를 가져야 하는 이유는 무엇인가?
+   - shortcut은 `x + f(x)`처럼 원소끼리 더하는 것이라 두 텐서의 shape이 같아야 한다. 그래서 attention은 d_out = emb_dim으로 만들고, FFN은 4C로 넓혔다가 다시 C로 줄인다. 크기가 같으니 sublayer 출력이 0이면 block이 입력을 그대로 내보내고, gradient도 덧셈을 통해 앞 층까지 바로 전달된다.
