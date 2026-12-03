@@ -48,6 +48,17 @@ text
 - 초기 Vocabulary 크기와 병합 순서를 통해 새로운 Token ID를 구할 수 있으므로 `merges`에는 병합 대상인 Pair만 저장한다.
 - `encode()`에서 임의로 새로운 Token ID를 생성하면 학습된 모델의 Embedding Table 범위를 벗어날 수 있다. 따라서 학습된 Vocabulary와 병합 규칙을 유지해야 한다.
 ### 2.2 Dataset (`GPTDatasetV1`)·Embedding
+- `GPTDatasetV1`: Sliding Window를 통해 Input과 Target을 한 칸씩 어긋나게 구성하고 Tensor로 변환하여 저장한다.
+- DataLoader: 개별 학습 샘플을 Batch 단위로 묶어 전달한다.
+- Embedding: Token 벡터와 위치 벡터를 원소별로 더하여 (B, T, C) 형태의 입력을 구성한다.
+
+**구현 시 판단한 부분**
+
+- Target까지 확보하기 위해 순회 종료 조건을 `len(token_ids) - max_length`로 설정했다.
+- Input과 Target을 각각 리스트에 누적하고 동일한 인덱스로 학습 샘플의 대응 관계를 유지했다.
+- stride는 데이터 활용도와 연산 비용 사이에 Trade-off가 존재한다.
+- Batch 내부의 학습 샘플은 서로 문맥을 공유하지 않는다.
+- Positional Embedding은 동일한 위치 벡터를 공유하므로 Broadcasting을 통해 각 샘플에 더할 수 있다.
 ### 2.3 Attention (single-head, causal multi-head)
 ### 2.4 Block·GPT (LayerNorm, FeedForward, TransformerBlock, GPTModel, `calc_loss_batch`, generation)
 ### 2.5 분류 (`prepare_for_classification`, `last_token_logits`)
@@ -60,6 +71,10 @@ text
     - `TestGetPairCounts`: 단위 테스트 통과
     - `TestMergePair`: 단위 테스트 통과
     - `TestTrain`: 손으로 계산한 병합 순서 및 Vocabulary 매핑 검증 진행
+### 2.2 Dataset·Embedding
+    - Input과 Target의 길이 및 한 칸 차이 확인
+    - stride에 따른 샘플 수와 중복 Token 비교
+    - Embedding 전후 Shape을 예시로 계산
 - 전체 테스트 결과 (`python tools/selfcheck.py --all`):
 - 초기 loss와 `ln(vocab_size)` 비교: ____ vs ____
 - causal mask 확인 (mask 적용 전·후 attention matrix, 미래 token 변경 실험):
@@ -89,7 +104,7 @@ text
 
 | 증상 (오류 메시지) | 최소 입력 | 실제 tensor 상태·실패한 불변조건 | 원인 | 수정 후 검증 |
 |---|---|---|---|---|
-| | | | | |
+| Tensor 덮어쓰기 | 반복문에서 Tensor 대입 | 이전 학습 샘플이 유지되지 않음 | 리스트에 추가하지 않고 객체를 대체함 | `append()`로 수정, 코드 검토 |
 
 ---
 
@@ -105,6 +120,9 @@ AI 사용 자체는 감점 사유가 아닙니다. 사용 사실과 검증 과�
 | ValueError: max() iterable argument is empty | 빈 `counts` | 병합 가능한 Pair가 존재해야 함 | 빈 딕셔너리에 `max()` 호출 | `max()` 호출 전 빈 값 검사 |
 | 병합 횟수 불일치 (기대 3회, 실제 7회) | 최대 빈도 1 | 빈도 2 미만이면 중단 | 종료 조건 누락 | 빈도 검사 조건 추가 |
 | KeyError: b'aaab' | `token_to_id[b"aaab"]` | 양방향 Vocabulary 매핑 유지 | 역방향 매핑 누락 또는 오류 | `token_to_id` 갱신 필요 |
+| AI-ChatGPT | Sliding Window의 순회 종료 조건 | 반복 횟수와 stride를 기준으로 접근 | 예시 Token 시퀀스로 Input·Target 범위 확인 |
+| AI-ChatGPT | Embedding의 차원과 ndim | 전체 Token 개수를 기준으로 Shape 계산 | (B, T, C) 구조와 벡터 개수를 손으로 계산 |
+| AI-ChatGPT | Positional Embedding의 필요성 | 배열의 인덱스만으로 위치를 구분할 수 있다고 생각함 | Day 4 Attention 연산에서 검증 예정 |
 
 ---
 
