@@ -348,3 +348,168 @@ Dataset 핵심 로직 구현 완료. 실제 테스트 통과 여부는 미확인
 
    두 Embedding은 무작위로 초기화되며, 학습 과정에서 값이 갱신된다.
    원소별 덧셈을 통해 벡터의 차원을 유지하면서 Token 정보와 위치 정보를 결합한다.
+
+## Day 4 - 2026-12-04
+
+### 오늘 직접 구현한 것
+
+- `scaled_dot_product_attention()`의 핵심 연산
+- Query와 Key의 행렬곱을 통한 Attention Score 계산
+- 외부에서 전달받은 Causal Mask 적용
+- Scaling과 Softmax를 통한 Attention Weight 계산
+- Dropout 적용 여부에 따른 가중치 처리
+- Attention Weight와 Value의 행렬곱을 통한 Context Vector 계산
+
+
+### 오늘 확인한 shape와 수식
+
+- 입력/출력 shape:
+    - Causal Mask: (T, T)
+    - Attention Weight: (B, T, T)
+
+- 손으로 확인한 계산:
+    - Query: (4, 6, 3) @ (3, 2) = (4, 6, 2)
+    - Attention Score: (4, 6, 2) @ (4, 2, 6) = (4, 6, 6)
+    - Context Vector: (4, 6, 6) @ (4, 6, 2) = (4, 6, 2)
+
+- 반드시 성립해야 하는 조건:
+    - Query와 Key의 마지막 벡터 차원은 동일해야 한다.
+    - Attention Score를 계산할 때 배치를 제외한 Key의 마지막 두 축만 전치해야 한다.
+    - Scaling은 Token 개수가 아닌 Key 벡터 차원의 제곱근을 기준으로 수행해야 한다.
+    - Softmax는 항상 마지막 축을 기준으로 수행해야 한다.
+    - Causal Masking을 적용하면 미래 Token의 Attention Weight는 0이어야 한다.
+    - Dropout 적용 이전 Attention Weight의 각 행의 합은 1이어야 한다.
+    - Context Vector는 Attention Weight와 Value의 행렬곱으로 계산해야 한다.
+    - Dropout이 전달되면 Context Vector 계산에 적용하되, 반환하는 Attention Weight는 Dropout 적용 이전의 값이어야 한다.
+    - Batch와 Head의 개수에 의존하지 않고 마지막 두 축을 기준으로 연산해야 한다.
+
+
+### 막힌 지점과 해결 과정
+
+#### 1. Q, K, V를 독립적인 가중치 행렬로 분리하는 이유
+
+- 증상:
+    동일한 Input Embedding을 사용하는데 왜 굳이 세 개의 가중치 행렬을 만들어 Query, Key, Value로 분리하는지 이해하기 어려웠다.
+    특히 Q와 K를 통해 Token 간의 관련성을 계산했는데, 왜 기존 Input Embedding이 아닌 Value를 사용하여 Context Vector를 계산하는지 헷갈렸다.
+- 내가 세운 가설:
+    Backward 과정에서 각각의 가중치 행렬을 독립적으로 업데이트하기 위해 분리한 것이 아닐까?
+- 시도 1:
+    Wq, Wk, Wv 중 Wv만 변경했을 때 어떤 연산 결과가 달라지는지 생각해 봤다.
+    - Query, Key: 변화 없음
+    - Attention Score: 변화 없음
+    - Attention Weight: 변화 없음
+    - Value: 변경 가능
+    - Context Vector: 변경 가능
+- 해결 또는 다음 확인 항목:
+    Q와 K는 각 Token의 정보를 얼마나 참조할 것인지 결정하고, V는 실제로 전달할 정보의 벡터 표현을 담당한다.
+    세 가중치 행렬은 서로 다른 역할에 적합한 벡터 표현을 학습하기 위해 분리되어 있으며, 동일한 모델의 Loss를 줄이는 방향으로 업데이트된다.
+    **얼마나 참조할 것인가와 어떤 정보를 전달할 것인가를 분리하여 생각해야 한다.**
+    각각의 역할은 구분했지만 복기 과정에서도 Value와 Context Vector의 관계를 반복해서 혼동했다. 추후 실제 모델의 학습 과정과 연결하여 다시 확인하기로 했다.
+
+
+#### 2. 가중치 파라미터와 Attention Weight의 차이
+
+- 증상:
+    Attention Weight도 가중치인데 왜 Backward 과정에서 직접 업데이트하지 않는지 이해하기 어려웠다.
+- 원인:
+    학습 가능한 가중치 파라미터와 Forward 과정에서 계산되는 중간 결과를 구분하지 못했다.
+- 해결:
+    Wq, Wk, Wv는 Optimizer가 직접 갱신하는 학습 가능한 파라미터다.
+    Attention Weight는 입력과 가중치 파라미터를 기반으로 Forward 과정에서 계산되는 중간 결과다. 역전파 과정에서 Gradient가 계산될 수 있지만 Optimizer가 직접 갱신하지 않는다.
+    동일한 가중치 파라미터를 사용하더라도 입력 시퀀스가 달라지면 Q와 K가 달라지고 Attention Weight도 달라질 수 있다.
+
+#### 3. Attention Score를 Key 벡터 차원의 제곱근으로 나누는 이유
+
+- 증상:
+    Softmax를 적용하면 어차피 각 행의 합이 1이 되는데, 왜 Scaling이 별도로 필요한지 이해하기 어려웠다.
+- 시도 1:
+    Attention Score의 상대적인 차이에 따른 Softmax 결과를 비교했다.
+    ```text
+    [1, 2, 3]
+    -> [0.0900, 0.2447, 0.6652]
+    [10, 20, 30]
+    -> [0.0000, 0.0000, 1.0000]
+    ```
+    Score 간의 차이가 커지면 Softmax의 출력값이 0 또는 1에 가까워지는 것을 확인했다.
+    반대로 모든 Score에 동일한 값을 더하면 Softmax의 결과는 달라지지 않는다.
+    ```text
+    Softmax([1, 2, 3])
+    = Softmax([101, 102, 103])
+    ```
+    단순히 Score의 절대적인 크기가 아니라 Score 간의 상대적인 차이가 중요하다는 것을 확인했다.
+
+- 시도 2:
+    Gradient의 크기가 가중치 업데이트에 어떤 영향을 미치는지 확인했다.
+    SGD의 가중치 갱신 수식:
+    ```text
+    W_new = W - learning_rate * Gradient
+    ```
+    Gradient의 크기가 작아지면 동일한 Learning Rate에서 가중치의 갱신량도 작아진다.
+    이전 MNIST 학습에서 가중치 업데이트 과정까지 충분히 학습하지 못했기 때문에 이번에 기본적인 갱신 원리를 다시 확인했다.
+- 해결 또는 다음 확인 항목:
+
+    Q와 K의 각 성분이 독립적이고 평균 0, 분산 1이라고 가정하면 벡터 차원이 증가할수록 내적 결과의 분산도 증가한다.
+    Attention Score 간의 차이가 커지면 Softmax의 포화 현상이 발생할 수 있고, 역전파 과정에서 Gradient의 크기가 작아져 학습이 느려질 수 있다.
+    이를 완화하기 위해 Key 벡터 차원의 제곱근으로 Attention Score를 나눈다.
+    ```python
+    d_k = keys.shape[-1]
+    scaled_scores = attn_scores / d_k**0.5
+    ```
+    **Scaling은 단순히 Score의 크기를 줄이기 위한 것이 아니라 안정적인 학습을 위한 연산이다.**
+    분산이 벡터 차원에 비례하는 수학적 증명은 추후 확인하기로 했다.
+
+
+### 참고 기록
+
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| 교재 3.3 | Attention Score, Weight, Context Vector | 내적과 가중합을 손으로 계산 |
+| 교재 3.4.1 | Q, K, V와 학습 가능한 가중치 행렬 | 각 가중치 행렬의 변경에 따른 연산 결과 비교 |
+| 교재 3.4.1 | Scaled Dot-Product Attention | Score 차이에 따른 Softmax 결과 비교 |
+| 교재 3.5.1 | Causal Masking과 정보 누수 | 마스킹 전후의 Weight와 행의 합 비교 |
+| AI | Training, Inference, Forward, Backward의 관계 | 학습과 추론 과정의 정보 참조 조건 비교 |
+| AI | 다차원 Tensor의 전치와 행렬곱 | 3차원, 4차원 Tensor의 Shape를 손으로 계산 |
+| AI | Mask Broadcasting과 함수 명세 | Mask 전달 및 None 처리 로직 수정 |
+| AI | Dropout과 Inverted Dropout | Dropout 전후 Attention Weight 계산 및 코드 작성 |
+
+테스트 명령어:
+
+```bash
+python tools/selfcheck.py --day 4
+```
+
+### 코드 없이 답할 질문 3개
+
+1. **왜 Query, Key, Value를 서로 다른 가중치 행렬로 분리하는가?**
+
+    각 Token의 정보를 얼마나 참조할 것인지와 실제로 어떤 벡터 표현을 전달할 것인지를 분리하여 학습하기 위해서다.
+
+    - Query, Key: Token 간의 관련성을 계산한다.
+    - Attention Score: Q와 K의 내적 결과다.
+    - Attention Weight: 각 Token의 정보를 참조하는 비중이다.
+    - Value: Context Vector에 전달할 정보의 벡터 표현이다.
+    - Context Vector: Attention Weight를 기준으로 Value를 가중합한 결과다.
+
+    세 가중치 행렬은 각각 Gradient가 계산되지만 동일한 모델의 Loss를 줄이는 방향으로 학습된다.
+
+    **Q와 K는 얼마나 참조할 것인지를, V는 어떤 정보를 전달할 것인지를 결정하는 데 사용된다.**
+
+
+2. **왜 Attention Score를 Key 벡터 차원의 제곱근으로 나누는가?**
+
+    벡터 차원이 증가할수록 일정한 가정하에서 Attention Score의 분산이 커지고 Score 간의 차이가 커질 가능성이 높아진다.
+
+    - Score 간의 차이 증가
+    - Softmax의 출력값이 0 또는 1에 가까워지는 포화 현상 발생
+    - Softmax를 통과하는 Gradient의 크기 감소
+    - 가중치 갱신량 감소
+    - 학습 속도 저하 가능성
+
+    Scaling을 통해 이러한 문제를 완화할 수 있다.
+
+    **Attention Score의 절대적인 크기보다 Score 간의 상대적인 차이가 중요하다.**
+
+
+3. **왜 Causal Masking이 필요하며 Softmax 이전에 -inf를 사용하는가?**
+    - Softmax 이전에 Attention Score를 -inf로 변경하면 지수 함수의 결과가 0이 된다. 따라서 미래 Token의 Attention Weight를 0으로 만들면서 각 행의 합을 1로 유지할 수 있다.
+    - **Causal Masking은 미래 Token을 입력에서 제거하는 것이 아니라 Attention 연산에서 미래 정보의 참조를 차단하는 것이다.**

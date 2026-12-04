@@ -60,6 +60,23 @@ text
 - Batch 내부의 학습 샘플은 서로 문맥을 공유하지 않는다.
 - Positional Embedding은 동일한 위치 벡터를 공유하므로 Broadcasting을 통해 각 샘플에 더할 수 있다.
 ### 2.3 Attention (single-head, causal multi-head)
+#### 2.3.1 Single-Head Attention (`scaled_dot_product_attention`)
+
+- Query와 Key의 내적을 통해 Attention Score를 계산한다.
+- Causal Mask를 적용하여 미래 Token의 정보 참조를 제한한다.
+- Scaling과 Softmax를 통해 Attention Weight를 계산한다.
+- Dropout 적용 여부에 따라 Value의 가중합을 계산하여 Context Vector를 생성한다.
+
+**구현 시 판단한 부분**
+
+- Q, K, V를 분리하여 Token의 참조 비중과 전달할 벡터 표현을 각각 학습할 수 있도록 한다.
+- Key 벡터 차원의 제곱근으로 Attention Score를 나누어 Softmax 포화 현상과 Gradient 감소를 완화한다.
+- Softmax 이전에 미래 Token의 Score를 -inf로 변경하여 별도의 재정규화 없이 미래 Token의 Attention Weight를 0으로 만든다.
+- Day 5의 Multi-Head Attention에서도 재사용할 수 있도록 Batch와 Head 축에 의존하지 않고 마지막 두 축을 기준으로 연산한다.
+- Mask의 생성과 적용 책임을 분리하고 외부에서 전달받은 Mask를 Broadcasting하여 적용한다.
+- Dropout 적용 이후에는 각 행의 합이 1이라는 조건이 성립하지 않을 수 있으므로 Context Vector 계산에 사용하는 Weight와 반환하는 Weight를 구분한다.
+
+
 ### 2.4 Block·GPT (LayerNorm, FeedForward, TransformerBlock, GPTModel, `calc_loss_batch`, generation)
 ### 2.5 분류 (`prepare_for_classification`, `last_token_logits`)
 
@@ -75,6 +92,13 @@ text
     - Input과 Target의 길이 및 한 칸 차이 확인
     - stride에 따른 샘플 수와 중복 Token 비교
     - Embedding 전후 Shape을 예시로 계산
+### 2.3 Attention
+    - Q, K, V 및 Attention 연산 단계별 Shape를 손으로 계산
+    - Attention Score 간의 차이에 따른 Softmax 출력값 비교
+    - Causal Mask 적용 전후의 Attention Weight 및 행의 합 비교
+    - 미래 Token의 Value를 변경했을 때 이전 Token의 Context Vector가 유지되는지 손으로 계산
+    - 3차원 및 4차원 Tensor의 전치와 행렬곱 결과 Shape 확인
+    - Dropout 적용 전후의 Attention Weight 및 행의 합 비교
 - 전체 테스트 결과 (`python tools/selfcheck.py --all`):
 - 초기 loss와 `ln(vocab_size)` 비교: ____ vs ____
 - causal mask 확인 (mask 적용 전·후 attention matrix, 미래 token 변경 실험):
