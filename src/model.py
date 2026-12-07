@@ -98,12 +98,13 @@ class TransformerBlock(nn.Module):
         각 경로에 들어가기 직전의 x를 shortcut으로 보관했다가 마지막에 더합니다.
         shortcut을 빼도 shape 테스트는 통과하지만 residual 테스트에서 잡힙니다.
         """
+        # 1) 층 정규화 -> 멀티 헤드 어텐션 적용 -> Dropout -> Shortcut 연산
         shortcut = x
         x = self.norm1(x)
         x = self.att(x)
         x = self.drop_shortcut(x)
         x = x + shortcut
-
+        # 2) 층 정규화 -> Feed Forward Network 적용 -> Dropout -> Shortcut 연산
         shortcut = x 
         x = self.norm2(x)
         x = self.ff(x)
@@ -117,13 +118,13 @@ class TransformerBlock(nn.Module):
 class GPTModel(nn.Module):
     def __init__(self, cfg):
         super().__init__()
-        self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"])
-        self.pos_emb = nn.Embedding(cfg["context_length"], cfg["emb_dim"])
-        self.drop_emb = nn.Dropout(cfg["drop_rate"])
-        self.trf_blocks = nn.Sequential(
+        self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"]) # Vocabulary의 각 토큰을 emb_dim개의 Feature로 표현하기 위한 학습 가능한 Token Embedding Table 생성
+        self.pos_emb = nn.Embedding(cfg["context_length"], cfg["emb_dim"]) # cfg에 설정되어 있는 context_length길이만큼만 위치 행과 emb_dim feature수만큼 벡터화하여 위치 임베딩 table 생성
+        self.drop_emb = nn.Dropout(cfg["drop_rate"]) # 학습 시 입력 Tensor의 일부 원소를 확률적으로 비활성화하는 Dropout 모듈 생성
+        self.trf_blocks = nn.Sequential( # n_layers만큼 독립적인 TransformerBlock 객체를 생성하고 순차적으로 연결
             *[TransformerBlock(cfg) for _ in range(cfg["n_layers"])])
-        self.final_norm = LayerNorm(cfg["emb_dim"])
-        self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False)
+        self.final_norm = LayerNorm(cfg["emb_dim"]) # 모든 TransformerBlock을 거친 토큰 표현을 Output Head에 전달하기 전 정규화
+        self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False) # 각 토큰의 문맥 표현을 Vocabulary Size만큼의 예측 점수(Logits)로 변환하는 Linear 모듈 생성
 
     def forward(self, in_idx):
         """
@@ -137,7 +138,19 @@ class GPTModel(nn.Module):
         - 위치 인덱스는 0..T-1입니다. 입력과 같은 device에 만들어야 GPU에서 오류가 나지 않습니다.
         - logits는 softmax 전 점수입니다. loss는 train.py의 calc_loss_batch에서 계산합니다.
         """
+        batch_size, seq_len = in_idx.shape # 입력 Tensor에서 배치 크기와 실제 입력 시퀀스의 토큰 개수 추출
+        tok_embeds = self.tok_emb(in_idx) # 입력 시퀀스의 토큰을 임베딩하여 벡터화한 행렬 Table로 변환
+
+        pos_embeds = self.pos_emb(torch.arange(seq_len, device=in_idx.device)) # 입력 시퀀스의 seq_len만큼 위치값을 임베딩하여 벡터화한 행렬 Table로 변환
+        x = tok_embeds + pos_embeds # 토큰 벡터 + 위치 벡터값을 연산하여 합침
+        x = self.drop_emb(x) # dropout작업으로 과적합 방지
+        x = self.trf_blocks(x) # Transformerblock으로 x값 넘긴다 (층만큼 반복)
+        x = self.final_norm(x) # 최종 정규화
+        logits = self.out_head(x) # 각 입력 위치에서 다음 토큰 후보 전체에 대한 예측 점수 계산 (B, T, V)
+
+        return logits
         raise NotImplementedError("GPTModel.forward를 구현하세요.")
+    
 
 
 def generate_text_simple(model, idx, max_new_tokens, context_size):
