@@ -614,3 +614,241 @@ python tools/selfcheck.py --day 4
 1. Day 4의 Attention 함수를 Head마다 반복 호출하지 않아도 되는 이유는 무엇인가?
 2. transpose() 없이 Head를 결합하면 왜 Causal Mask가 정상이어도 Causality가 깨질 수 있는가?
 3. Output Projection은 Head를 단순히 결합하는 것과 무엇이 다른가?
+
+## Day 6 - 2026-12-07
+
+### 오늘 직접 구현한 것
+
+- LayerNorm.forward()
+- FeedForward.forward()
+- nn.Sequential을 활용한 Linear, GELU, Linear 연결
+- 기존 MultiHeadAttention과 LayerNorm, FeedForward를 활용한 Transformer Block 통합 학습
+
+### 오늘 확인한 shape와 수식
+
+- 입력/출력 shape:
+  - Input: (B, T, D)
+  - Mean: (B, T, 1)
+  - Variance: (B, T, 1)
+  - Scale: (D,)
+  - Shift: (D,)
+  - LayerNorm Output: (B, T, D)
+  - Multi-Head Attention Output: (B, T, D)
+  - FFN 첫 번째 Linear: (B, T, 4D)
+  - GELU: (B, T, 4D)
+  - FFN 두 번째 Linear: (B, T, D)
+  - Residual Connection: (B, T, D)
+  - Transformer Block Output: (B, T, D)
+
+- 손으로 확인한 계산:
+  - 입력 벡터 [10, 20, 30]의 평균은 20, 분산은 약 66.67이다.
+  - 평균을 빼면 [-10, 0, 10]이 되지만 분산은 변하지 않는다.
+  - 표준편차로 나누면 약 [-1.225, 0, 1.225]가 된다.
+  - LayerNorm: (x - mean) / sqrt(var + eps)
+  - LayerNorm Output: scale × x_norm + shift
+  - emb_dim=128 → LayerNorm 파라미터 수: 128 × 2 = 256
+  - 독립적인 LayerNorm 2개 → 파라미터 수: 512
+  - nn.Linear(4, 16) → Weight: (16, 4), Bias: (16,), 전체 파라미터 수: 80
+  - FFN: 128 → 512 → 128
+  - Residual Connection Forward: y = x + F(x)
+  - Residual Connection Backward(스칼라 기준): dx = dout × (1 + F'(x))
+  - dout=10, Local Gradient=0.1 → 일반 연결의 dx=1, Residual Connection의 dx=11
+
+- 반드시 성립해야 하는 조건:
+  - LayerNorm은 각 토큰의 마지막 차원인 Feature를 기준으로 평균과 분산을 계산해야 한다.
+  - 정규화 직후의 평균은 약 0이며, 분산은 epsilon에 비해 입력 분산이 충분히 큰 경우 약 1이어야 한다.
+  - LayerNorm의 입력과 출력 Shape는 동일해야 한다.
+  - scale과 shift는 Embedding Dimension만큼 존재하며 모든 배치와 토큰에서 공유해야 한다.
+  - FFN은 각 토큰의 표현을 독립적으로 가공해야 한다.
+  - FFN의 최종 출력 차원은 기존 Embedding Dimension과 동일해야 한다.
+  - Residual Connection에서 기존 입력과 변환 결과는 동일한 Shape를 가져야 한다.
+  - 신경망 연산 경로의 출력이 0이라면 Residual Connection의 출력은 기존 입력과 동일해야 한다.
+  - Transformer Block의 입력과 출력 Shape는 동일해야 한다.
+  - 미래 Token을 변경해도 과거 Token의 출력은 변하지 않아야 한다.
+
+### 막힌 지점과 해결 과정
+
+#### 1. LayerNorm은 왜 신경망의 학습을 안정화할까?
+
+- 내가 세운 가설:
+  - 정규화는 가중치의 업데이트 크기를 조절하거나 학습률을 높이기 위한 작업이라고 생각했다.
+- 확인 과정:
+  - Gradient와 Chain Rule의 개념을 다시 복기했다.
+  - 스칼라 연산에서 dW = dout × x, dx = dout × W의 관계를 확인했다.
+  - 동일한 dout을 전달받더라도 입력값의 크기에 따라 dW의 크기가 달라질 수 있다는 것을 확인했다.
+- 해결:
+  - LayerNorm은 가중치나 학습률을 직접 변경하는 작업이 아니다.
+  - 입력값의 분포를 조절하여 이후 신경망 연산과 역전파가 안정적으로 이루어지도록 돕는다.
+
+#### 2. 평균을 뺐는데 왜 표준편차로 나누어야 할까?
+
+- 의문:
+  - 평균을 0으로 맞췄다면 이미 정규화가 이루어진 것이 아닐까?
+  - 분산을 별도로 계산하는 이유는 무엇일까?
+- 확인 과정:
+  - [10, 20, 30]에서 평균인 20을 빼면 [-10, 0, 10]이 된다.
+  - 평균은 0이 되었지만 분산은 약 66.67로 동일하다.
+  - 표준편차로 나누면 약 [-1.225, 0, 1.225]가 된다.
+- 해결:
+  - 평균을 빼는 것은 분포의 중심을 이동시키는 작업이다.
+  - 표준편차로 나누는 것은 값들이 평균으로부터 퍼져 있는 정도를 조절하는 작업이다.
+  - 두 연산의 목적이 다르다.
+
+#### 3. 정규화 이후 왜 scale과 shift를 다시 적용할까?
+
+- 내가 세운 가설:
+  - 값이 0인 경우에도 학습할 수 있도록 돕기 위한 파라미터라고 생각했다.
+- 확인 과정:
+  - 정규화된 벡터에 서로 다른 scale과 shift를 적용했을 때 표현이 어떻게 달라지는지 비교했다.
+  - scale을 1, shift를 0으로 초기화하는 이유를 확인했다.
+- 해결:
+  - 정규화된 분포가 항상 신경망에 필요한 표현은 아니다.
+  - scale과 shift를 사용하여 각 Feature의 크기와 위치를 학습 가능한 형태로 조절한다.
+  - scale을 1, shift를 0으로 초기화하면 학습 초기에는 정규화된 표현이 변하지 않는다.
+
+#### 4. LayerNorm의 파라미터는 왜 Feature 개수만큼만 존재할까?
+
+- 의문:
+  - 배치와 토큰의 개수가 증가하면 scale과 shift의 파라미터 수도 증가하는 것일까?
+  - Transformer Block에서 LayerNorm을 두 번 사용한다면 하나의 객체를 재사용해도 되지 않을까?
+- 확인 과정:
+  - 입력 Shape가 (8, 32, 128)일 때 scale과 shift의 Shape를 비교했다.
+  - LayerNorm 객체 하나를 두 번 사용하는 경우와 별도의 객체 두 개를 사용하는 경우의 파라미터 수를 비교했다.
+- 해결:
+  - 평균과 분산은 각 토큰마다 독립적으로 계산한다.
+  - scale과 shift는 모든 배치와 토큰에서 동일한 파라미터를 공유한다.
+  - 역전파 과정에서는 공유된 파라미터에 대한 Gradient를 합산한다.
+  - 별도의 LayerNorm을 생성하면 Attention과 FFN에 적합한 파라미터를 각각 독립적으로 학습할 수 있다.
+
+#### 5. scale과 shift 적용 과정에서의 연산 오류
+
+- 증상:
+  - self.scale(x), self.shift(x)와 같이 파라미터를 함수처럼 호출했다.
+- 원인:
+  - nn.Parameter와 nn.Module의 역할을 구분하지 못했다.
+- 해결 방법:
+  - scale과 shift를 학습 가능한 Tensor로 정의한다.
+  - 정규화된 Tensor에 원소별 곱셈과 덧셈을 적용한다.
+  - x_norm × self.scale + self.shift 형태로 수정한다.
+- 수정 후 검증:
+  - LayerNorm 단위 테스트 4개 통과.
+
+#### 6. ReLU와 비교했을 때 GELU의 장점은 무엇일까?
+
+- 의문:
+  - 활성화 함수가 부드럽다는 것은 어떤 의미일까?
+  - 부드러운 활성화 함수가 Gradient에 어떤 영향을 줄까?
+- 확인 과정:
+  - ReLU의 음수 영역에서는 Local Gradient가 0이라는 것을 확인했다.
+  - GELU는 미분값이 연속적이며 음수 영역에서도 Gradient가 전달될 수 있다는 것을 확인했다.
+  - 활성화 함수를 적용하지 않고 Linear 연산만 반복하는 경우를 손으로 계산했다.
+- 해결:
+  - Linear 연산만 반복하면 여러 아핀 변환을 하나의 변환으로 합칠 수 있다.
+  - GELU는 비선형성을 부여하여 복잡한 관계를 학습할 수 있도록 한다.
+  - ReLU와 달리 음수 영역 전체의 Gradient가 0인 것은 아니다.
+
+#### 7. FFN은 왜 차원을 4배로 확장했다가 다시 축소할까?
+
+- 의문:
+  - 차원을 증가시키면 새로운 문맥 정보가 추가되는 것일까?
+  - 벡터 개수가 증가하면 Linear의 파라미터 수도 증가하는 것일까?
+- 확인 과정:
+  - nn.Linear(4, 16)의 Weight와 Bias Shape를 계산했다.
+  - 입력 토큰 개수와 Linear의 파라미터 수의 관계를 확인했다.
+  - Attention과 FFN에서 토큰 정보가 가공되는 방식의 차이를 비교했다.
+- 해결:
+  - FFN은 새로운 외부 정보를 추가하는 것이 아니라 기존 토큰 표현을 비선형적으로 가공한다.
+  - 은닉 차원을 확장하여 더 다양한 특징을 표현할 수 있도록 한다.
+  - 모든 토큰에서 동일한 Linear 파라미터를 공유하므로 토큰 개수가 증가해도 파라미터 수는 변하지 않는다.
+  - 다시 기존 차원으로 축소해야 Residual Connection에서 원소별 덧셈을 수행할 수 있다.
+
+#### 8. FeedForward에서 모듈을 순차적으로 연결하는 방법
+
+- 증상:
+  - self.layers에 Linear와 GELU 모듈을 반복해서 대입했다.
+  - __init__()에서 연산 결과를 반환하려 했다.
+- 원인:
+  - 모듈을 초기화하는 과정과 실제 연산을 수행하는 과정을 구분하지 못했다.
+  - 동일한 변수에 모듈을 반복해서 대입하면 기존 모듈이 유지되지 않는다.
+- 해결 방법:
+  - nn.Sequential을 사용하여 Linear, GELU, Linear를 순차적으로 연결한다.
+  - __init__()에서는 모듈을 초기화한다.
+  - forward()에서 self.layers(x)의 결과를 반환한다.
+- 수정 후 검증:
+  - FeedForward 단위 테스트 4개 통과.
+
+#### 9. Residual Connection에서 왜 Local Gradient에 1이 추가될까?
+
+- 내가 세운 가설:
+  - Forward에서 기존 입력값 x를 더하기 때문에 Backward에서도 x를 더하는 것이라고 생각했다.
+  - Local Gradient와 이전 층으로 전달되는 dx를 구분하지 못했다.
+- 확인 과정:
+  - y = 0.1x와 y = x의 Local Gradient를 각각 계산했다.
+  - y = x에서는 입력값이 1 증가하면 출력값도 1 증가하기 때문에 Local Gradient가 1이다.
+  - dout=10인 경우 두 경로의 dx를 각각 계산했다.
+  - 신경망 연산 경로: 10 × 0.1 = 1
+  - Shortcut 경로: 10 × 1 = 10
+  - 두 경로의 Gradient를 합산하면 dx=11이다.
+- 해결:
+  - Forward에서 전달되는 값은 기존 입력값 x이다.
+  - Backward에서는 전달받은 dout에 Shortcut 경로의 Local Gradient인 1을 곱한다.
+  - 두 경로가 동일한 입력값에서 출발하기 때문에 역전파 과정에서 각 경로의 Gradient를 합산한다.
+- 알게 된 점:
+  - Residual Connection은 소실된 Gradient를 복구하는 것이 아니다.
+  - Gradient가 소실될 수 있는 신경망 연산을 우회하는 경로를 제공하는 것이다.
+
+#### 10. 깊은 신경망에서 Residual Connection이 필요한 이유
+
+- 의문:
+  - Gradient가 0에 가까워진다는 것이 신경망의 학습과 어떤 관계가 있을까?
+- 확인 과정:
+  - Local Gradient가 0.1인 층을 3개 연속해서 통과하는 경우를 비교했다.
+  - 일반 연결: 10 → 1 → 0.1 → 0.01
+  - Residual Connection: 10 → 11 → 12.1 → 13.31
+  - 신경망 연산 경로의 Local Gradient가 0일 때도 Shortcut 경로를 통해 Gradient가 전달되는 것을 계산했다.
+- 해결:
+  - Chain Rule에 따라 절댓값이 1보다 작은 Local Gradient가 반복해서 곱해지면 Gradient가 0에 가까워질 수 있다.
+  - 초기 층의 파라미터 Gradient까지 작아지면 가중치 업데이트가 어려워진다.
+  - Residual Connection은 Gradient를 직접 전달할 수 있는 경로를 추가하여 기울기 소실을 완화한다.
+  - 기울기 소실과 기울기 폭발을 완전히 방지하는 것은 아니다.
+
+#### 11. Shortcut이 존재하면 LayerNorm부터 Dropout까지 생략하는 것일까?
+
+- 내가 세운 가설:
+  - Shortcut 경로가 존재하기 때문에 기존 신경망 연산을 건너뛸 수 있다고 생각했다.
+- 확인 과정:
+  - shortcut = x 이후 LayerNorm, Attention, Dropout을 수행하는 코드 흐름을 확인했다.
+  - 기존 입력값과 신경망 연산 결과를 더하는 과정을 비교했다.
+- 해결:
+  - Shortcut은 기존 연산을 생략하는 것이 아니라 기존 입력값을 직접 전달하는 별도의 경로다.
+  - LayerNorm, Attention, Dropout은 정상적으로 수행된다.
+  - 기존 표현에 새롭게 계산된 표현을 더한다.
+  - 신경망 연산 결과가 0이더라도 기존 입력 표현은 그대로 전달된다.
+
+#### 12. Transformer Block에서 return x가 필요한 이유
+
+- 의문:
+  - forward() 내부에서 연산을 모두 수행했는데 왜 x를 반환해야 할까?
+- 해결:
+  - 각 Transformer Block에서 가공한 토큰 표현은 다음 Transformer Block의 입력값으로 사용된다.
+  - return x가 없다면 Python 함수는 None을 반환한다.
+  - 연속된 Transformer Block의 연산이 이루어지려면 현재 Block의 연산 결과를 다음 Block에 전달해야 한다.
+
+### 참고 기록
+
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| 교재 4.1 | GPT 전체 아키텍처 | Transformer Block의 구성 요소와 연결 순서 확인 |
+| 교재 4.2 | LayerNorm의 정규화 및 학습 파라미터 | 평균·분산 손계산 및 LayerNorm 단위 테스트 4개 통과 |
+| 교재 4.3 | GELU와 FeedForward의 역할 | Linear 파라미터 수 계산 및 FeedForward 단위 테스트 4개 통과 |
+| 교재 4.4 | Shortcut Connection과 기울기 소실 | 일반 연결과 Residual Connection의 Gradient 손계산 비교 |
+| 교재 4.5 | Transformer Block의 전체 구조 | LayerNorm, Attention, FFN, Dropout, Residual Connection의 실행 순서 확인 |
+| AI | Local Gradient, dout, dx, dW의 관계 | 스칼라 연산의 Forward 및 Backward 손계산 |
+| AI | nn.Parameter, nn.Linear, nn.Sequential | 모듈 초기화 및 forward() 구조 수정 |
+| AI | LayerNorm의 파라미터 공유 | 입력 Shape와 파라미터 수 비교 |
+
+### 코드 없이 답할 질문 3개
+
+1. LayerNorm에서 평균을 빼고 표준편차로 나누는 이유는 각각 무엇이며, 정규화 이후 scale과 shift가 필요한 이유는 무엇인가?
+2. Attention과 FeedForward는 토큰 표현을 가공하는 방식에서 어떤 차이가 있으며, FFN은 왜 Embedding Dimension을 확장했다가 다시 축소하는가?
+3. Residual Connection에서 Shortcut 경로의 Local Gradient가 1인 이유는 무엇이며, 이 경로가 Forward와 Backward에서 각각 어떤 장점을 제공하는가?
