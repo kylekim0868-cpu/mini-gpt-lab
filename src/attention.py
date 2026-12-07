@@ -63,4 +63,35 @@ class MultiHeadAttention(nn.Module):
         - 결합할 때 축을 바꾼 뒤 바로 view              -> RuntimeError (memory layout 문제)
         - self.dropout을 넘기지 않음                   -> attention dropout 테스트 실패
         """
-        raise NotImplementedError("MultiHeadAttention.forward를 구현하세요.")
+
+        B, T, d_in = x.shape
+        H, D = self.num_heads, self.head_dim         
+
+
+        # 1) (B, T, d_in) -> (B, T, d_out)
+        queries = self.W_query(x)
+        keys = self.W_key(x)
+        values = self.W_value(x)
+
+        # 2) Head 분리: (B, T, d_out) -> (B, T, H, D) -> (B, H, T, D)
+        queries = queries.view(B, T, H, D).transpose(1, 2)
+        keys = keys.view(B, T, H, D).transpose(1, 2)
+        values = values.view(B, T, H, D).transpose(1, 2)
+
+        # 3) Causal mask 준비 (현재 시퀀스 길이 T에 맞게 자르고 bool로 변환)
+        mask = self.mask[:T, :T].bool() if causal_mask else None
+
+        # 4) 어텐션 계산: (B, H, T, D), (B, H, T, T)
+        context_vec, attn_weights = scaled_dot_product_attention(
+            queries, keys, values, mask=mask, dropout=self.dropout
+        )
+
+        # 5) Head 결합: (B, H, T, D) -> (B, T, H, D) -> (B, T, d_out)
+        context_vec = context_vec.transpose(1, 2).contiguous().view(B, T, self.d_out)
+
+        # 6) 최종 출력: (B, T, d_out)
+        context_vec = self.out_proj(context_vec)
+
+        if return_attention_weights:
+            return context_vec, attn_weights
+        return context_vec
