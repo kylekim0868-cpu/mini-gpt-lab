@@ -37,6 +37,14 @@ class LayerNorm(nn.Module):
         - 분산은 unbiased=False (편향 분산)를 씁니다. nn.LayerNorm과 수치를 맞추기 위함입니다.
         - `return x`로 두면 shape 테스트는 통과하지만 평균/표준편차 테스트에서 잡힙니다.
         """
+        # 입력 벡터의 평균값 구하기
+        mean = x.mean(dim=-1, keepdim=True)
+        # 입력 벡터의 분산값 구하기
+        var = x.var(dim=-1, keepdim=True, unbiased=False) # "dim=-1" x의 shape의 마지막 차원(dimension) 의미 / "keepdim"은 연산 후 축을 유지한다는 의미 / "unbiased=False" 분산 계산 시 원소 개수 N으로 나눈다, "unbiased=True" 분산 계산 시 N-1로 나눈다.
+        x_norm = (x-mean)/torch.sqrt(var+self.eps)
+        # 반환: 정규화된 입력 벡터 * scale한 입력 벡터 곱하고 shift한 입력 벡터 더한 값
+        return x_norm*self.scale + self.shift
+    
         raise NotImplementedError("LayerNorm.forward를 구현하세요.")
 
 
