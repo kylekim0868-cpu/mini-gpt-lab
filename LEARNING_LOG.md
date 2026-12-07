@@ -381,3 +381,88 @@
 4. tiny-batch overfit이 확인하는 것과 확인하지 못하는 것은 무엇인가?
    - 확인하는 것: 같은 작은 batch를 반복해서 loss가 거의 0까지 떨어지면(5.850 → 0.0030) forward → loss → backward → optimizer step이 끊김 없이 연결돼 있고, 모델이 그 batch를 외울 만큼의 표현력이 있다는 것이다.
    - 확인하지 못하는 것: 처음 보는 데이터에 일반화되는지(val loss로 봐야 함), 정답 짝이 맞는지, causal mask가 맞는지다. 정답은 무작위라 어떤 짝이든 외울 수 있어서 target을 transpose해 짝을 어긋나게 해도 5.740 → 0.0030으로 똑같이 떨어졌다. 미래 token을 보는 버그가 있어도 외우기는 오히려 쉬워지니까 이 실험으로는 못 잡는다.
+
+## Day 8 - 2026-12-07
+
+### 오늘 직접 구현한 것
+
+- `prepare_for_classification`: 모든 parameter를 `requires_grad = False`로 동결 → `out_head`를 `nn.Linear(out_head.in_features, num_classes)`로 교체 → `trf_blocks[-1]`과 `final_norm`만 `requires_grad_(True)`로 다시 풀고 model 반환
+- `last_token_logits`: `model(input_batch)`로 logits `(B, T, 2)`를 구하고, `(input_batch != pad_token_id).sum(dim=1) - 1`에 `clamp(min=0)`을 건 값을 샘플별 마지막 유효 위치로 씀. `logits[torch.arange(B, device=...), last]`로 `(B, 2)`를 뽑음
+- 노트북 Day 8 셀 실행: Smoke backbone 분류, Light 사전 학습, Light backbone 분류. Basic은 안 돌림 (`RUN_BASIC = False`)
+
+### 오늘 확인한 shape와 수식
+
+- 입력/출력 shape (Light config, T=64, C=128):
+  - 분류 전: `(B, T)` → ... → final_norm `(B, T, 128)` → out_head `(B, T, 1000)`
+  - 분류 후: out_head가 `Linear(128, 2)`라서 `(B, T, 2)` → `last_token_logits` → `(B, 2)`. 라벨 `(B,)`와 cross entropy
+- parameter 수. head를 바꾸면 전체가 줄어듦 (원래 out_head는 bias 없는 128×1000 = 128,000개, 새 head는 128×2 + 2 = 258개)
+
+  | | 전체 (head 교체 후) | 학습 가능 | 마지막 block | final_norm | 새 head |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Smoke | 121,090 | 50,050 | 49,792 | 128 | 130 |
+  | Light | 532,482 | 198,402 | 197,888 | 256 | 258 |
+
+- 장난감 tensor로 확인한 계산: `ids = [[4,9,2,0,0],[7,3,8,6,1],[0,0,0,0,0]]`에서 `ids != 0`의 합은 `[3, 5, 0]`, 1을 빼면 `[2, 4, -1]`, `clamp(min=0)` 하면 `[2, 4, 0]`. 전부 pad인 세 번째 샘플이 -1이면 맨 끝(pad)을 읽게 되어서 clamp가 필요함
+- 반드시 성립해야 하는 조건:
+  - 학습 가능한 모듈은 `trf_blocks.1`, `final_norm`, `out_head`뿐이고 gradient도 이 셋에만 생김
+  - 같은 문장에 pad를 3개 붙이든 7개 붙이든 결과가 같음 (최대 차이 6e-8). 노트북 Smoke 실험에서 마지막 non-pad 위치는 True, 교재의 `[:, -1, :]`는 False
+  - 전부 pad인 샘플은 위치 0의 logits를 씀
+  - MPS 결과가 CPU와 같음 (최대 차이 1.2e-7). `arange`에 `device`를 준 덕분
+  - 전체 테스트 `selfcheck --all` 84 passed
+
+### 실행 결과 (노트북)
+
+- 정확도는 `eval_iter=5`라서 평가 batch 5개만 쓴 값임. train은 80개 (batch 16), val은 320개 (batch 64) sample
+- Smoke backbone 분류: train 2,000 / val 500개, max_length 32, 2 epoch, lr 5e-4, 학습 parameter 50,050 / 121,090
+
+  | step | train loss | val loss |
+  | ---: | ---: | ---: |
+  | 0 | 0.700 | 0.732 |
+  | 100 | 0.705 | 0.713 |
+  | 200 | 0.691 | 0.699 |
+
+  - 정확도: epoch 1 train 48.75% / val 49.69%, epoch 2 train 55.00% / val 49.69%
+  - loss가 ln 2 = 0.693 근처에서 안 내려가고 val 정확도가 50%라 사실상 찍는 수준. 예측 예시 5개 중 2개 맞음
+- Light 사전 학습: 10만 자, train 1,282 / val 128 sample, batch 8, 160 steps/epoch, 5 epoch, lr 3e-4, 총 20초
+  - train loss 7.094 → 5.458, val loss 7.063 → 5.633 (ln 1000 = 6.908)
+  - greedy 생성은 문장이 되지 않고 "이는", "정말", "ㅋㅋ", "OOO" 같은 자주 나온 말을 이어 붙임
+- Light backbone 분류: train 4,000 / val 800개, max_length 64, 3 epoch, lr 5e-4, 학습 parameter 198,402 / 532,482
+
+  | epoch | train loss (마지막 기록) | val loss (마지막 기록) | train 정확도 | val 정확도 |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 1 | 0.719 | 0.697 | 50.00% | 56.56% |
+  | 2 | 0.638 | 0.706 | 65.00% | 56.88% |
+  | 3 | 0.549 | 0.690 | 77.50% | 59.69% |
+
+  - 처음 0.865 / 0.812에서 시작. 3 epoch에 train loss는 0.549까지 내려가는데 val loss는 0.68~0.74에서 오르내림. 시작 이후 val loss가 가장 낮았던 건 step 150의 0.678, 가장 높았던 건 step 650의 0.742
+  - 예측 예시 5개 중 3개 맞음. 5개 중 4개를 "긍정"으로 예측
+
+### 막힌 지점과 해결 과정
+
+- 구현 중에는 막힌 곳이 없었음. 두 함수 모두 첫 시도에 통과 (`prepare_for_classification` 3개, 전체 11개)
+- 노트북 결과를 보다가 발견한 것:
+  - Smoke 분류가 우연 수준(49.69%)인 것과 Light가 59.69%인 것: Smoke backbone은 5천 자 1 epoch, Light backbone은 10만 자 5 epoch 사전 학습만 했음. backbone이 약해서 head와 마지막 block만으로는 감성을 거의 못 가르는 것으로 보이지만, 원인을 따로 실험해 확인하지는 않음
+  - Light 생성 결과가 셀마다 달랐음. 마무리 셀의 "greedy"(`temperature=0.0`)와 선택 심화 셀의 greedy 출력이 서로 다름. `generate`가 `model.eval()`을 부르지 않아서 학습 직후 model이 train 모드로 남아 있고, `drop_rate=0.1`이라 dropout이 켜진 채 생성됨. AI가 같은 checkpoint로 train 모드 3번, eval 모드 3번을 돌려 보니 train 모드는 3번 모두 다르고 eval 모드는 3번 모두 같음. Smoke는 `drop_rate=0.0`이라 영향이 없었음
+- 해결 또는 다음 확인 항목:
+  - 생성할 때는 `model.eval()`을 먼저 부르고 재현하고 싶은 결과를 기록
+  - 정확도가 일부 sample 기준이라 숫자의 흔들림이 큼. 정확히 비교하려면 `eval_iter`를 키우거나 val 전체로 계산해야 함
+
+### 참고 기록
+
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| AI (Claude) | Day 8에서 구현할 것 설명 (함수 2개, 노트북 셀 순서, 동결·교체 순서, 마지막 non-pad를 쓰는 이유) | Day 8 테스트 11개 통과, `selfcheck --all` 84 passed |
+| AI (Claude) | `prepare_for_classification` 쓰는 법: `requires_grad`, `in_features`, `Sequential`의 음수 인덱스 (장난감 모듈로 시연) | 테스트 3개 통과, Light config에서 학습 가능한 이름과 parameter 수(198,402) 확인 (AI가 실행해 보여 줌) |
+| AI (Claude) | `last_token_logits` 쓰는 법: non-pad 개수 세기, `clamp`, 인덱스 두 개로 샘플별 위치 뽑기 (장난감 tensor로 시연) | 테스트 11개 통과, 손으로 `stack`한 결과와 차이 0, pad 길이 불변, gradient 흐름, MPS 비교 (AI가 실행해 보여 줌) |
+| AI (Claude) | 노트북 결과 해석 (Smoke 정확도, Light 생성이 셀마다 다른 이유) | 같은 checkpoint로 train/eval 모드 생성을 3번씩 비교 (AI가 실행해 보여 줌) |
+
+구현 코드는 모두 직접 작성함.
+
+### 코드 없이 답할 질문 3개
+
+1. 문장 분류에서 마지막 non-pad token을 사용하는 이유는 무엇인가?
+   - GPT는 causal이라 위치 i는 0..i까지만 본다. 마지막 유효 token 위치는 문장 전체를 보면서 아직 pad는 보지 않은 위치다. 그 뒤의 pad 위치는 pad token 입력까지 섞인 값이라 같은 문장이어도 pad를 몇 개 붙였느냐에 따라 값이 달라진다. 교재의 `[:, -1, :]`는 문장이 max_length보다 짧으면 항상 pad 자리를 읽는다. 노트북에서 같은 문장에 pad를 2개, 8개 붙였을 때 마지막 non-pad 위치는 같고(True) `[:, -1, :]`는 달랐다(False).
+2. out_head를 분류용 Linear로 바꾼 뒤 일부 층만 학습하는 이유는 무엇인가?
+   - 사전 학습한 out_head는 V개 token용이라 2개 class에는 쓸 수 없고, 새 Linear는 무작위 초기값이라 학습해야 한다. 나머지는 사전 학습으로 얻은 표현을 지키려고 동결한다. 학습 parameter가 줄어서 빠르고, 라벨 데이터가 적을 때 이미 배운 것이 망가지거나 과적합되는 것도 줄어든다. 마지막 block과 final_norm은 head에 들어가는 표현을 분류에 맞게 조금 조정하려고 같이 푼다. Light에서는 전체 532,482개 중 198,402개만 학습했다.
+3. 사전 학습 loss와 감성 분류 loss의 목적은 어떻게 다른가?
+   - 사전 학습 loss는 모든 위치에서 "다음 token이 V개 중 무엇인가"를 맞히는 cross entropy다. 레이블 없는 텍스트에서 정답(다음 token)을 얻고 위치 B×T개가 모두 loss에 들어간다. 학습 전 값은 ln V다. 감성 분류 loss는 문장 하나당 마지막 유효 위치 하나의 logits로 "긍정/부정 중 무엇인가"를 맞히는 cross entropy이고, 사람이 붙인 라벨이 필요하다. 학습 전 값은 ln 2 = 0.693이다. Smoke 분류가 0.69~0.70에서 안 내려간 것은 우연 수준으로 찍고 있다는 뜻이다.
