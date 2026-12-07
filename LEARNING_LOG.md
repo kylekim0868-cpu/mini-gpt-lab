@@ -298,3 +298,86 @@
    - attention이다. attention은 weight `(T, T)`로 여러 token의 value를 가중합한다. FeedForward의 Linear는 마지막 축(C)만 바꾸고 `(B, T)`는 batch처럼 다뤄서 token마다 같은 가중치로 따로 계산한다. 한 token을 바꿔도 다른 token의 FFN 출력은 그대로다.
 3. shortcut(residual) 연결에서 입력과 변환 결과가 같은 표현 크기를 가져야 하는 이유는 무엇인가?
    - shortcut은 `x + f(x)`처럼 원소끼리 더하는 것이라 두 텐서의 shape이 같아야 한다. 그래서 attention은 d_out = emb_dim으로 만들고, FFN은 4C로 넓혔다가 다시 C로 줄인다. 크기가 같으니 sublayer 출력이 0이면 block이 입력을 그대로 내보내고, gradient도 덧셈을 통해 앞 층까지 바로 전달된다.
+
+## Day 7 - 2026-12-07
+
+### 오늘 직접 구현한 것
+
+- `GPTModel.forward`: `tok_emb(in_idx)`에 `pos_emb(arange(T, device=in_idx.device))`를 더하고 `drop_emb → trf_blocks → final_norm → out_head`를 거쳐 logits를 반환
+- `calc_loss_batch`: `model(input_batch)`의 logits `(B, T, V)`와 target `(B, T)`를 `flatten(0, 1)`로 펴서 `F.cross_entropy`에 넣음
+- `generate_text_simple`: `max_new_tokens`번 반복. 뒤쪽 `context_size`개만 모델에 넣고, 마지막 위치 logits에서 `argmax(dim=-1, keepdim=True)`로 고른 token을 `idx` 뒤에 `cat(dim=1)`로 붙임. 함수 전체를 `@torch.no_grad()`로 감쌈
+- 노트북 Day 7 셀 실행: 초기 loss, tiny-batch overfit, Smoke 학습, greedy 생성
+
+### 오늘 확인한 shape와 수식
+
+- 입력/출력 shape (Smoke config, B=2, T=8, C=64, V=300):
+  - GPTModel: in_idx `(2, 8)` → tok_emb `(2, 8, 64)` + pos_emb `(8, 64)` → `(2, 8, 64)` (pos_emb가 batch마다 broadcast됨) → trf_blocks 2개 `(2, 8, 64)` → final_norm `(2, 8, 64)` → out_head `(2, 8, 300)`. 파라미터 140,160개
+  - calc_loss_batch: logits `(B, T, V)` → `(B*T, V)`, target `(B, T)` → `(B*T,)` → loss는 스칼라 `()`
+  - generate_text_simple: `(B, T)` → 반복마다 모델 입력 `(B, ≤context_size)` → 마지막 위치 `(B, V)` → argmax `(B, 1)` → 이어 붙여 `(B, T+1)`. 끝나면 `(B, T + max_new_tokens)`
+- 손으로 확인한 계산:
+  - 학습 전 loss ≈ ln(V): ln(300) = 5.704, 노트북 초기 loss 5.939. 테스트 config는 V=200이라 ln(200) ≈ 5.3
+  - 위치마다 `-log softmax(logits)[정답]`을 구해 평균 낸 값과 `calc_loss_batch` 결과의 차이가 0
+  - 펴는 순서: `(2, 3, 4)` 장난감 tensor를 `flatten(0, 1)` 하면 행이 b0 위치0, b0 위치1, b0 위치2, b1 위치0 … 순서가 됨. target도 같은 순서로 펴져서 logits 행 i와 정답 i가 짝이 맞음. target을 transpose해서 펴면 loss가 5.888로 에러 없이 틀린 값이 나옴
+  - context window: prompt 30개에 20개를 생성하면 `(1, 50)`. 모델에 들어간 길이는 `[30, 31, 32, 32, 32]`로 32에서 잘림
+- 반드시 성립해야 하는 조건:
+  - 같은 token 8개를 넣어도 위치마다 출력이 다름 (pos_emb가 더해짐)
+  - 마지막 token을 바꿔도 앞 7개 위치의 logits는 그대로 (모델 전체가 causal)
+  - 모든 파라미터에 gradient가 흐름
+  - loss는 float32 스칼라이고 grad가 연결돼 있음
+  - generate는 prompt를 그대로 두고 뒤에만 붙임. 한 step씩 손으로 돌린 결과와 같음. 출력은 `requires_grad=False`이고 함수가 끝나면 grad 모드가 돌아옴
+  - T가 context_length(32)를 넘으면 pos_emb에서 IndexError가 남. generate가 뒤쪽 `context_size`개만 자르는 이유
+  - MPS 결과가 CPU와 같음 (forward 최대 차이 4.8e-7, loss 차이 0, generate 결과 동일)
+
+### Smoke 실행 결과 (노트북)
+
+- 데이터: train 270개 sample (67 steps/epoch), val 55개 sample, 1 epoch, 로컬 Mac MPS
+- 초기 loss 5.939 (ln(300) = 5.704), tiny-batch overfit 5.850 → 0.0030 (200 step)
+- 학습 loss:
+
+  | step | train loss | val loss |
+  | ---: | ---: | ---: |
+  | 0 | 5.750 | 5.802 |
+  | 20 | 4.825 | 4.879 |
+  | 40 | 4.483 | 4.498 |
+  | 60 | 4.556 | 4.434 |
+
+  step 60에서 train loss가 조금 올랐지만 평가 batch에 따른 흔들림이고 val loss는 계속 내려감
+- greedy 생성: "이 영화는"(4 token) → 44 token. 출력 대부분이 `�`
+  - 한글 한 글자는 UTF-8로 3바이트인데 vocab 300은 대부분 1바이트 token임. 덜 학습된 모델이 바이트를 올바른 순서로 잇지 못하면 `decode`가 `errors="replace"`로 `�`를 넣음. Smoke 규모에서는 정상
+
+### 막힌 지점과 해결 과정
+
+- 증상: `GPTModel.forward` 첫 구현에서 테스트 4개가 모두 실패. 3개는 `IndexError: index out of range in self`, `test_position_matters`는 "위치 0과 1의 출력이 같습니다" AssertionError
+- 내가 세운 가설: pos_emb에도 tok_emb처럼 `in_idx`를 넣으면 된다고 봄
+- 시도 1: `self.pos_emb(in_idx)` → token ID(0~199)를 위치 번호로 써서, 행이 context_length(32)개뿐인 pos_emb에서 IndexError. `[[7, 7]]` 입력은 범위 안이라 에러는 안 났지만 두 위치 모두 7번 행을 받아 출력이 같아짐
+- 시도 2: `self.pos_emb(torch.arange(T))` → CPU 테스트 4개 통과. 그런데 MPS에 올린 모델에서는 `RuntimeError: Passed CPU tensor to MPS op`. `arange`는 device를 안 주면 CPU에 만들어지고, 테스트는 CPU에서만 돌아서 못 잡음
+- 시도 3: `torch.arange(T, device=in_idx.device)` → MPS에서도 동작, CPU와 최대 차이 4.8e-7
+- 해결 또는 다음 확인 항목:
+  - 위치 번호(0..T-1)와 token ID는 다른 값임. pos_emb에는 위치 번호를 넣어야 함
+  - CPU 테스트가 통과해도 MPS에서 한 번 돌려 봐야 함. 새 tensor를 만들 때는 device를 입력에 맞춤
+  - `calc_loss_batch`는 `(B, T, V)`를 `(N, C)`로 펴는 방법을 몰라서 AI에 물어봄. 장난감 tensor로 `flatten`, `view`, `reshape`의 결과와 펴는 순서를 확인한 뒤 구현함
+  - `generate_text_simple`은 무엇을 해야 하는지 물어봄. 음수 슬라이싱, `argmax`의 `keepdim`, `cat`의 shape를 장난감 tensor로 확인한 뒤 구현함
+
+### 참고 기록
+
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| AI (Claude) | Day 7에서 구현할 것 설명 (TODO 3개, shape 흐름, 위치 인덱스와 device, cross entropy 입력 모양, context 자르기, 자주 하는 실수) | Day 7 테스트 28개 통과, `selfcheck --day 7 --trace` 통과 |
+| AI (Claude) | `GPTModel.forward` 검토 2번 (pos_emb에 token ID를 넣은 것, `arange`의 device) | GPTModel 테스트 4개 통과, 같은 token 8개의 위치별 출력, causal, MPS 비교 (AI가 실행해 보여 줌) |
+| AI (Claude) | `(B, T, V)`를 `(N, C)`로 펴는 법: `flatten(0, 1)`, `view`, `reshape`의 차이와 펴는 순서 | 장난감 tensor 출력, loss 테스트 3개와 overfit 테스트 통과, 손계산과 비교, MPS 비교 (AI가 실행해 보여 줌) |
+| AI (Claude) | `generate_text_simple`의 단계: 음수 슬라이싱, `[:, -1, :]`, `argmax(keepdim=True)`, `cat(dim=1)`, `no_grad` | 장난감 tensor shape, generate 테스트 4개 통과, 한 step씩 손으로 돌린 결과와 비교, context를 넘겨 생성, MPS 비교 (AI가 실행해 보여 줌) |
+| AI (Claude) | 노트북 Smoke 결과 해석 (생성 결과가 `�`인 이유) | `bpe.decode`의 `errors="replace"` 확인 |
+
+구현 코드는 모두 직접 작성함.
+
+### 코드 없이 답할 질문 4개
+
+1. final_norm 출력과 out_head의 logits는 각각 무엇을 표현하는가?
+   - final_norm 출력 `(B, T, C)`는 위치마다 그 token과 앞쪽 문맥을 모두 반영한 C차원 표현을 정규화한 것이다. 아직 vocabulary와 상관없는 hidden state다. out_head는 이 벡터를 V개 token 각각의 점수로 바꾼다. 그래서 logits `(B, T, V)`의 위치 t 값은 "t 다음에 올 token이 vocabulary의 각 token일 점수"다. softmax 전이라 확률이 아니고, softmax를 거치면 다음 token의 확률 분포가 된다.
+2. position index가 input과 같은 device에 있어야 하는 이유는 무엇인가?
+   - pos_emb 가중치는 모델과 같은 device(MPS)에 있다. embedding은 index로 가중치의 행을 꺼내는 연산이라 index와 가중치가 같은 device에 있어야 한다. `torch.arange`는 device를 안 주면 CPU에 만들어져서 MPS 모델에서 `Passed CPU tensor to MPS op` 에러가 났다. 입력 `in_idx`는 모델과 같은 device로 옮겨져 들어오니까 `in_idx.device`를 따르면 CPU든 MPS든 맞는다.
+3. 학습 전 loss가 ln(vocab_size) 근처인 이유는 무엇인가?
+   - 초기화된 모델은 logits가 0 근처의 작은 값이라 softmax가 V개 token에 거의 같은 확률 1/V를 준다. cross entropy는 정답 확률의 -log라서 -log(1/V) = ln V가 된다. V=300이면 5.70이고 노트북에서는 5.939가 나왔다. 이보다 훨씬 크면 초기 logits가 너무 크거나 계산 실수가 있는지 의심할 수 있다.
+4. tiny-batch overfit이 확인하는 것과 확인하지 못하는 것은 무엇인가?
+   - 확인하는 것: 같은 작은 batch를 반복해서 loss가 거의 0까지 떨어지면(5.850 → 0.0030) forward → loss → backward → optimizer step이 끊김 없이 연결돼 있고, 모델이 그 batch를 외울 만큼의 표현력이 있다는 것이다.
+   - 확인하지 못하는 것: 처음 보는 데이터에 일반화되는지(val loss로 봐야 함), 정답 짝이 맞는지, causal mask가 맞는지다. 정답은 무작위라 어떤 짝이든 외울 수 있어서 target을 transpose해 짝을 어긋나게 해도 5.740 → 0.0030으로 똑같이 떨어졌다. 미래 token을 보는 버그가 있어도 외우기는 오히려 쉬워지니까 이 실험으로는 못 잡는다.
