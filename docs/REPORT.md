@@ -76,6 +76,37 @@ text
 - Mask의 생성과 적용 책임을 분리하고 외부에서 전달받은 Mask를 Broadcasting하여 적용한다.
 - Dropout 적용 이후에는 각 행의 합이 1이라는 조건이 성립하지 않을 수 있으므로 Context Vector 계산에 사용하는 Weight와 반환하는 Weight를 구분한다.
 
+#### 2.3.2 Multi-Head Attention
+
+- 기존 Single-Head Attention을 확장하여 여러 Head에서 독립적으로 문맥 정보를 계산하도록 구현했다.
+- 각 Head마다 Attention 함수를 반복 호출하는 대신 Q, K, V Projection 결과를 4차원 Tensor로 분리하고, Batched Matrix Multiplication을 통해 한 번에 Attention 연산을 수행하도록 구성했다.
+
+**구현 흐름**
+```text
+Input Embedding
+       ↓
+Q, K, V Projection
+       ↓
+Head 분리 (view)
+       ↓
+축 교환 (transpose)
+       ↓
+Scaled Dot-Product Attention (Day 4 재사용)
+       ↓
+축 복원 (transpose)
+       ↓
+Head 결합 (contiguous + view)
+       ↓
+Output Projection
+```
+
+**구현 시 판단한 부분**
+
+- **Attention 함수 재사용:** Head별로 함수를 반복 호출하지 않고 Batch와 Head 축을 유지한 상태에서 행렬곱을 수행하도록 구현했다.
+- **Mask 처리:** 모든 Batch와 Head에 동일한 Causal Mask가 적용되므로 (T, T) 크기의 Mask를 Broadcasting하여 사용하도록 구성했다.
+- **Head 결합:** 서로 다른 Token의 정보가 섞이지 않도록 transpose()로 축을 복원한 후 contiguous()와 view()를 사용하여 동일한 Token의 Head 정보를 결합하도록 했다.
+- **메모리 복사:** 불필요한 데이터 복사를 줄이기 위해 transpose()로 축을 변경하고, view()를 사용하기 직전에 contiguous()를 적용하도록 구성했다.
+
 
 ### 2.4 Block·GPT (LayerNorm, FeedForward, TransformerBlock, GPTModel, `calc_loss_batch`, generation)
 ### 2.5 분류 (`prepare_for_classification`, `last_token_logits`)
@@ -99,6 +130,13 @@ text
     - 미래 Token의 Value를 변경했을 때 이전 Token의 Context Vector가 유지되는지 손으로 계산
     - 3차원 및 4차원 Tensor의 전치와 행렬곱 결과 Shape 확인
     - Dropout 적용 전후의 Attention Weight 및 행의 합 비교
+    - Head 분리 및 결합: 지정된 Shape 유지 
+    - Attention Weight: (B, H, T, T) 유지 
+    - Causal Mask 활성화: 미래 Token 참조 차단
+    - Causal Mask 비활성화: 미래 Token 참조 허용 
+    - Causality: 미래 Token 변경 시 과거 출력 유지 
+    - Gradient 전달: 학습 가능한 파라미터에 Gradient 전달
+
 - 전체 테스트 결과 (`python tools/selfcheck.py --all`):
 - 초기 loss와 `ln(vocab_size)` 비교: ____ vs ____
 - causal mask 확인 (mask 적용 전·후 attention matrix, 미래 token 변경 실험):
@@ -129,7 +167,8 @@ text
 | 증상 (오류 메시지) | 최소 입력 | 실제 tensor 상태·실패한 불변조건 | 원인 | 수정 후 검증 |
 |---|---|---|---|---|
 | Tensor 덮어쓰기 | 반복문에서 Tensor 대입 | 이전 학습 샘플이 유지되지 않음 | 리스트에 추가하지 않고 객체를 대체함 | `append()`로 수정, 코드 검토 |
-
+| `test_mask_off_sees_future` 실패 | `causal_mask=False` | Mask가 비활성화되어도 미래 Token을 참조하지 못함 | `else`에서 `self.mask`를 전달함 | `None` 전달로 수정, 테스트 재검증 필요 |
+| `test_changing_future_does_not_change_past` 실패 | Head 2개 이상, 미래 Token 변경 | 출력 Shape는 정상이지만 서로 다른 Token의 Context Vector가 섞여 과거 출력의 불변조건을 위반함 | Head 결합 전 `transpose(1, 2)` 누락 | `(B, H, T, D)` → `(B, T, H, D)`로 축 교환 후 `contiguous().view()` 적용, 테스트 재검증 필요 |
 ---
 
 ## 6. 참고와 AI 사용
