@@ -513,3 +513,104 @@ python tools/selfcheck.py --day 4
 3. **왜 Causal Masking이 필요하며 Softmax 이전에 -inf를 사용하는가?**
     - Softmax 이전에 Attention Score를 -inf로 변경하면 지수 함수의 결과가 0이 된다. 따라서 미래 Token의 Attention Weight를 0으로 만들면서 각 행의 합을 1로 유지할 수 있다.
     - **Causal Masking은 미래 Token을 입력에서 제거하는 것이 아니라 Attention 연산에서 미래 정보의 참조를 차단하는 것이다.**
+
+
+## Day 5 - 2026-12-05
+
+### 오늘 직접 구현한 것
+
+- MultiHeadAttention.forward()
+- Day 4에서 구현한 scaled_dot_product_attention() 재사용
+- Q, K, V의 Head 분리 및 결합
+- Causal Mask 활성화 및 비활성화 처리
+- Output Projection을 통한 Head 간 정보 결합
+
+### 오늘 확인한 shape와 수식
+
+- 입력/출력 shape:
+  - Input: (B, T, d_in)
+  - Q, K, V: (B, T, d_out)
+  - Head 분리: (B, T, H, D)
+  - transpose: (B, H, T, D)
+  - Attention Score: (B, H, T, T)
+  - Context Vector: (B, H, T, D)
+  - Head 결합: (B, T, d_out)
+  - Output Projection: (B, T, d_out)
+
+- 손으로 확인한 계산:
+  - d_out=128, num_heads=4 → head_dim=32
+  - d_out=128, num_heads=8 → head_dim=16
+  - 전체 출력 차원이 고정되면 Head 개수가 증가해도 QKV 파라미터 수는 동일하다.
+  - (4, 8, 10, 8) @ (4, 8, 8, 10) → (4, 8, 10, 10)
+
+- 반드시 성립해야 하는 조건:
+  - d_out % num_heads == 0
+  - head_dim * num_heads == d_out
+  - Causal Mask 활성화 시 미래 Token의 Attention Weight는 0이다.
+  - 미래 Token을 변경해도 과거 Token의 출력은 변하지 않아야 한다.
+  - Head 결합 시 동일한 Token의 Context Vector끼리 결합해야 한다.
+
+### 막힌 지점과 해결 과정
+
+#### 1. Head 개수가 증가하면 파라미터 수도 증가할까?
+
+- 내가 세운 가설:
+  - Head가 많아지면 각각의 가중치 행렬이 필요하기 때문에 파라미터 수도 증가한다고 생각했다.
+- 확인 과정:
+  - d_out을 128로 고정하고 Head 개수를 4, 8, 16으로 변경하여 파라미터 수를 계산했다.
+- 해결:
+  - 전체 출력 차원이 고정되어 있다면 Head 개수가 증가할수록 head_dim이 감소한다.
+  - QKV의 전체 파라미터 수는 동일하다.
+  - 이미 계산된 Single-Head Attention을 나누는 것이 아니라 QKV Projection 결과를 분할하는 것이다.
+
+#### 2. transpose(), contiguous(), view()의 차이
+
+- 의문:
+  - transpose()로 축을 변경했는데 왜 contiguous()를 추가로 사용해야 할까?
+  - 메모리 복사 비용이 발생하는데도 사용하는 이유는 무엇일까?
+- 확인 과정:
+  - transpose() 전후의 논리적 구조와 실제 데이터 저장 순서를 비교했다.
+  - Stride를 통해 Tensor가 메모리에 접근하는 방식을 이해했다.
+- 해결:
+  - transpose()는 실제 데이터를 복사하지 않고 축의 위치와 접근 방식을 변경한다.
+  - contiguous()는 필요한 경우 논리적 순서에 맞게 데이터를 복사하여 재배치한다.
+  - view()는 데이터를 복사하지 않고 Shape를 변경하기 때문에 기존 Stride와 호환되지 않으면 오류가 발생한다.
+
+#### 3. Causal Mask 비활성화 테스트 실패
+
+- 증상:
+  - test_mask_off_sees_future 실패
+- 원인:
+  - causal_mask=False인 경우에도 self.mask를 전달했다.
+- 해결 방법:
+  - causal_mask=False인 경우 None을 전달하도록 수정한다.
+  - Day 4의 Attention 함수에서 마스킹 연산을 생략하도록 한다.
+
+#### 4. Shape는 정상인데 Causality 테스트가 실패했다.
+
+- 증상:
+  - test_changing_future_does_not_change_past 실패
+- 원인:
+  - Attention 연산 이후 (B, H, T, D) 상태에서 transpose() 없이 view()를 사용했다.
+  - 최종 Shape는 정상적으로 만들어졌지만 서로 다른 Token의 Context Vector가 섞였다.
+- 해결 방법:
+  - transpose(1, 2)로 (B, T, H, D) 구조를 만든다.
+  - contiguous().view()를 통해 동일한 Token의 Head 정보를 결합한다.
+- 알게 된 점:
+  - Causal Mask가 정상적으로 적용되어도 이후 연산에서 미래 정보가 섞일 수 있다.
+  - Shape가 정확하다는 것이 데이터 배치와 연산 결과의 정확성을 보장하지는 않는다.
+
+### 참고 기록
+
+| 출처(교재·동료·AI) | 무엇을 참고했는가 | 내 코드에서 검증한 방법 |
+| --- | --- | --- |
+| 교재 3.6.1 | Head별 독립적인 Attention 연산 | Head별 파라미터 수 계산 |
+| 교재 3.6.2 | Batched Multi-Head Attention | Forward 과정의 Shape 추적 |
+| AI | transpose, contiguous, view, stride | 설명용 Tensor의 데이터 배치 비교 |
+| AI | Causality 테스트 실패 원인 | 작성한 forward() 코드와 실패 테스트 비교 |
+
+### 코드 없이 답할 질문 3개
+
+1. Day 4의 Attention 함수를 Head마다 반복 호출하지 않아도 되는 이유는 무엇인가?
+2. transpose() 없이 Head를 결합하면 왜 Causal Mask가 정상이어도 Causality가 깨질 수 있는가?
+3. Output Projection은 Head를 단순히 결합하는 것과 무엇이 다른가?
