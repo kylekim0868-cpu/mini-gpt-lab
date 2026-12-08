@@ -169,4 +169,15 @@ def generate_text_simple(model, idx, max_new_tokens, context_size):
     생성 중에는 gradient가 필요 없으므로 torch.no_grad()로 감쌉니다.
     temperature/top-k를 붙인 확장판은 train.py의 generate()로 제공됩니다.
     """
+    # 생성할 토큰 개수(max_new_tokens)만큼 순회
+    for _ in range(max_new_tokens):
+        # 현재 입력이 모델의 최대 문맥 길이를 초과하면 가장 최근 토큰만 가져온다.
+        idx_cond = idx[:, -context_size:]
+        with torch.no_grad(): # 추론 과정에서 불필요한 계산 그래프가 생성되지 않도록 하는 코드 / Dropout을 끄려면 별도로 model.eval() 호출
+            logits = model(idx_cond) # 미니 GPT Model에 입력 
+        logits = logits[:, -1, :] # 마지막 위치의 예측 점수만 가져온다
+        probas = torch.softmax(logits, dim=-1) # 각 Batch의 마지막 토큰 위치에서 계산된 예측 점수를 확률 분포로 변환 probas.shape = (B, V)
+        idx_next = torch.argmax(probas, dim=-1, keepdim=True) # idx_next.shape = (B, 1)
+        idx = torch.cat((idx, idx_next), dim=1) # 선택한 인덱스를 현재 시퀀스에 추가하므로 idx의 크기는 (B, num_tokens+1)
+    return idx
     raise NotImplementedError("generate_text_simple을 구현하세요.")
