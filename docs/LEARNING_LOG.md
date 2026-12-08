@@ -852,3 +852,193 @@ python tools/selfcheck.py --day 4
 1. LayerNorm에서 평균을 빼고 표준편차로 나누는 이유는 각각 무엇이며, 정규화 이후 scale과 shift가 필요한 이유는 무엇인가?
 2. Attention과 FeedForward는 토큰 표현을 가공하는 방식에서 어떤 차이가 있으며, FFN은 왜 Embedding Dimension을 확장했다가 다시 축소하는가?
 3. Residual Connection에서 Shortcut 경로의 Local Gradient가 1인 이유는 무엇이며, 이 경로가 Forward와 Backward에서 각각 어떤 장점을 제공하는가?
+
+## Day 7 - 2026-12-08
+
+### 오늘 직접 구현한 것
+
+- `GPTModel.forward()` — Token Embedding부터 Output Head까지 전체 Forward 연결
+- `generate_text_simple()` — Greedy Decoding 기반 자기회귀 토큰 생성
+- `calc_loss_batch()` — 하나의 Batch에 대한 Next-token Cross Entropy Loss 계산
+
+### 오늘 확인한 shape와 수식
+
+SMOKE_CONFIG 기준으로 실제 Selfcheck의 Shape Trace를 확인
+
+| 연산 | Shape |
+|---|---|
+| Input IDs | `(2, 8)` |
+| Token Embedding | `(2, 8, 64)` |
+| Position Embedding | `(8, 64)` |
+| Token + Position Embedding | `(2, 8, 64)` |
+| Transformer Block 0 | `(2, 8, 64)` |
+| Transformer Block 1 | `(2, 8, 64)` |
+| Final LayerNorm | `(2, 8, 64)` |
+| Output Head(Logits) | `(2, 8, 300)` |
+
+- Flatten 이후 Logits: `(B × T, V)`
+- Flatten 이후 Target: `(B × T,)`
+- 개별 Loss 개수: `B × T`
+- 평균 Loss Shape: `()` - 스칼라
+- Cross Entropy Loss: `-ln(p_target)`의 평균
+- 균등 확률을 가정한 초기 Loss: `ln(Vocab_Size)`
+- Perplexity: `exp(Loss)`
+- SGD 가중치 업데이트: `W_new = W_old - lr × gradient`
+
+### 막힌 지점과 해결 과정
+
+#### 1. 모든 토큰은 동일한 가중치를 사용하는 것일까?
+
+**처음 생각과 궁금증**
+
+- Q, K, V는 각각 독립적인 가중치를 사용한다고 배웠다. 그런데 여러 토큰의 Loss를 계산할 때는 동일한 가중치를 사용한다는 설명이 이해되지 않았다.
+토큰의 개수가 증가하면 가중치의 개수도 증가하는 것인지 궁금했다.
+
+**확인 및 해결**
+
+입력 토큰 벡터와 가중치 행렬을 직접 그려보면서 생각했다. 각 Linear는 독립적인 가중치를 가지고 있지만 하나의 Linear 내부에서는 모든 토큰에 동일한 가중치 행렬을 적용한다.
+입력과 출력의 Feature가 각각 2개라면 가중치는 4개다. 입력 토큰이 100개가 되더라도 가중치의 개수가 400개로 늘어나는 것은 아니다. 각 토큰의 예측 결과로부터 계산한 Loss는 공유된 가중치의 Gradient 계산에 기여한다.
+
+**가중치의 개수는 토큰의 개수가 아니라 연산의 입력과 출력 차원에 의해 결정된다.**
+
+#### 2. 왜 마지막 토큰 위치의 Logits만 사용하는 것일까?
+
+**처음 생각과 궁금증**
+
+GPTModel은 모든 토큰 위치에 대한 Logits를 반환하는데 왜 텍스트를 생성할 때는 마지막 위치의 Logits만 사용하는지 궁금했다.
+또한 Context Size만큼 입력을 잘라낸다면 기존에 생성한 토큰들은 어떻게 되는지도 헷갈렸다.
+
+**확인 및 해결**
+
+각 토큰 위치의 Logits는 해당 토큰 자체가 아니라 다음 토큰에 대한 예측 점수다. 마지막 위치에서는 Causal Attention을 통해 현재 입력 범위의 모든 이전 토큰을 참조할 수 있다. 따라서 마지막 위치의 Logits를 이용해 다음 토큰을 선택한다.
+
+- `idx`: 기존 입력과 지금까지 생성한 전체 토큰
+- `idx_cond`: 현재 Forward에 사용할 최근 Context Size만큼의 토큰
+
+#### 3. Flatten을 하는 이유와 Loss의 개수가 이해되지 않았다.
+
+**처음 생각과 궁금증**
+
+Logits의 Shape가 `(B, T, V)`일 때 Vocabulary Size까지 곱해야 전체 Loss의 개수가 된다고 생각했다. 또한 Target을 Flatten한 결과가 왜 `(6,)`인지, Cross Entropy의 반환값이 왜 Scalar인지도 헷갈렸다.
+
+**확인 및 해결**
+
+학생 2명이 각각 3개의 객관식 문제를 풀고 문제마다 선택지가 10개라고 생각해 보았다. 채점해야 하는 문제는 총 6개다. 선택지가 10개라고 해서 문제마다 Loss가 10개씩 발생하는 것은 아니다.
+
+| 구분 | Shape |
+|---|---|
+| Logits | `(2, 3, 10)` |
+| Flatten 이후 Logits | `(6, 10)` |
+| Flatten 이후 Target | `(6,)` |
+| 개별 Loss | `(6,)` |
+| 평균 Loss | `()` |
+
+Flatten은 Batch와 Token 축을 합쳐 예측 결과와 정답 토큰의 대응 관계를 유지하는 과정이다.
+
+**예측 문제의 개수는 `B × T`이고 Vocabulary Size는 문제 하나당 선택지의 개수다.**
+
+#### 4. 왜 학습 전 Loss는 ln(Vocab_Size) 근처일까?
+
+**처음 생각과 궁금증**
+
+Vocabulary Size가 커지면 Loss가 작아질 것이라고 반대로 생각했다.
+Perplexity도 굳이 사용하는 이유가 이해되지 않았다. 개별 토큰의 예측 확률을 Softmax로 확인하는 것이 더 직관적이라고 생각했다.
+
+**확인 및 해결**
+
+모든 후보 토큰의 확률이 동일하다고 가정하면 정답 토큰의 확률은 `1/Vocab_Size`다.
+
+Vocabulary Size가 커지면 정답 토큰의 확률은 낮아지고 Cross Entropy Loss는 커진다.
+
+- Vocabulary Size 100 → 기준 Loss 약 4.605
+- Vocabulary Size 1,000 → 기준 Loss 약 6.908
+
+실제 초기 모델이 균등한 확률을 반환한다는 의미는 아니다. 구현 결과가 합리적인지 판단하기 위한 기준값이다. Perplexity는 새로운 정보를 추가하는 지표가 아니라 평균 Loss를 다른 척도로 표현한 값이다. 개별 예측 결과는 Softmax 확률로 확인하는 것이 더 직접적이고, 전체 예측 성능은 Loss나 Perplexity로 비교할 수 있다.
+
+#### 5. Train Loss가 낮으면 좋은 모델이라고 할 수 있을까?
+
+**처음 생각과 궁금증**
+
+학습을 반복하여 Train Loss가 낮아졌다면 학습이 잘 이루어진 것이라고 생각했다.
+
+**확인 및 해결**
+
+학습 데이터의 정답을 외운 것인지, 학습한 패턴을 새로운 데이터에도 적용할 수 있는지는 Train Loss만으로 판단할 수 없다. Train Loss와 Validation Loss를 비교해야 하는 이유다.
+
+- Overfitting: 학습 데이터에는 지나치게 맞춰졌지만 새로운 데이터에 일반화하지 못하는 상태
+- Underfitting: 학습 데이터의 패턴조차 충분히 학습하지 못한 상태
+
+또한 두 Loss의 간격이 작은 것보다 동일한 검증 조건에서 Validation Loss가 얼마나 낮은지가 모델 선택의 주요 기준이라는 것을 이해했다. Tiny-batch Overfit도 동일한 관점에서 생각할 수 있었다. 적은 데이터를 반복 학습시켜 Loss를 감소시키는 것은 학습 파이프라인에 대한 검증이지 일반화 능력에 대한 검증은 아니다.
+
+#### 6. Gradient 초기화와 가중치 업데이트는 무엇이 다를까?
+
+**처음 생각과 궁금증**
+
+`optimizer.zero_grad()`를 호출하지 않으면 이전 Batch에서 업데이트한 가중치가 남아 있는 것이라고 생각했다. Learning Rate와 Gradient가 가중치 변화량에 어떤 영향을 주는지도 헷갈렸다.
+
+**확인 및 해결**
+
+가중치와 Gradient는 별개의 데이터다.
+
+| 함수 | 역할 |
+|---|---|
+| `optimizer.zero_grad()` | 기존 Gradient 초기화 |
+| `calc_loss_batch()` | Forward 및 Loss 계산 |
+| `loss.backward()` | Gradient 계산 및 누적 |
+| `optimizer.step()` | 실제 가중치 업데이트 |
+
+이전 Gradient가 0.3이고 새로운 Gradient가 0.5라면 초기화하지 않았을 경우 0.8이 누적된다. SGD의 업데이트 수식을 통해 Learning Rate와 Gradient의 절댓값이 커질수록 가중치의 변화량도 커진다는 것을 이해했다. 가중치를 많이 변경하는 것이 학습의 목적은 아니다. Loss를 감소시키는 방향으로 적절하게 변경하는 것이 목적이다.
+
+#### 7. model.eval()과 torch.no_grad()는 무엇이 다를까?
+
+**처음 생각과 궁금증**
+
+학습 모드와 Gradient 계산 여부를 하나의 개념으로 생각했다.
+
+`model.train()` 상태라면 `torch.no_grad()` 내부에서 Loss를 계산해도 Backward가 가능할 것이라고 생각했다.
+
+**확인 및 해결**
+
+`model.train()`과 `model.eval()`은 Dropout 등의 동작 방식을 변경한다.
+
+`torch.no_grad()`는 Autograd가 역전파에 필요한 연산 그래프를 기록하지 않도록 한다.
+
+| 실행 상태 | Dropout | Backward |
+|---|---|---|
+| `model.train()` | 활성화 | 가능 |
+| `model.eval()` | 비활성화 | 가능 |
+| `train()` + `no_grad()` | 활성화 | 불가능 |
+| `eval()` + `no_grad()` | 비활성화 | 불가능 |
+
+일반적인 GPT Forward를 기준으로 정리했다. **모델의 동작 모드와 Gradient 추적 여부는 별개의 개념이다.**
+
+#### 8. 학습한 가중치만 저장하면 이전 학습을 이어갈 수 있을까?
+
+**처음 생각과 궁금증**
+
+모델의 가중치만 저장하더라도 이전 학습 상태를 그대로 이어갈 수 있는지 궁금했다.
+
+**확인 및 해결**
+
+가중치만 복원해도 추가 학습은 가능하다. 하지만 AdamW가 관리하던 Gradient 이동평균 등의 최적화 상태는 새롭게 초기화된다.
+
+추론만 수행한다면 Optimizer State는 필요하지 않다. 이전 최적화 상태를 유지하며 학습을 재개하려면 모델과 Optimizer의 상태 등을 함께 저장해야 한다.
+
+### 참고 기록
+
+| 항목 | 확인한 내용 | 검증 결과 |
+|---|---|---|
+| GPTModel | 전체 Forward Shape | 정상 |
+| Greedy Generation | Context Size 범위 및 토큰 생성 | 통합 테스트 통과 |
+| Cross Entropy | Logits와 Target의 Flatten | 통합 테스트 통과 |
+| Causal Mask | 미래 토큰의 Score가 `-inf`, Softmax 이후 0 | 실제 Trace 확인 |
+| Day 7 Selfcheck | `python tools/selfcheck.py --day 7 --trace` | 28 passed in 4.16s |
+| SMOKE_CONFIG | 전체 파라미터 수 | 140,160개 |
+| Train / Validation Loss | `calc_loss_loader()`의 동작 원리 | 개념 학습 완료 |
+| 학습 루프 및 Checkpoint | 교재 5.2, 5.4 핵심 개념 | 개념 학습 완료 |
+
+### 코드 없이 답할 질문 3개
+
+1. Logits의 Shape가 `(B, T, V)`일 때 Flatten이 필요한 이유는 무엇이며, Vocabulary Size와 개별 Loss 개수는 어떤 관계가 있는가?
+2. 여러 토큰이 동일한 가중치를 사용한다면 각 토큰의 Loss는 어떻게 해당 가중치의 학습에 기여하는가?
+3. Tiny-batch Overfit을 통해 무엇을 검증할 수 있으며, 모델의 일반화 능력을 검증하기 위해서는 무엇이 추가적으로 필요한가?
