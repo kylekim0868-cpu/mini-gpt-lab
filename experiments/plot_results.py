@@ -154,7 +154,7 @@ def plot_rank_sweep(results, path, scale):
     for name, ranks in by.items():
         xs = sorted(ranks)
         ms = [statistics.mean(ranks[x]) * 100 for x in xs]
-        ax.plot(xs, ms, "o-", label=name, color=COLORS[name.split("-")[0]],
+        ax.plot(xs, ms, marker="o", label=name, color=COLORS[name.split("-")[0]],
                 linestyle="--" if name.endswith("last") else "-")
     for ref in ("full", "day8"):
         accs = [r["val_acc"] for r in results if r["mode"] == ref and not r.get("random_init")
@@ -165,6 +165,38 @@ def plot_rank_sweep(results, path, scale):
     ax.set_xlabel("Rank"); ax.set_ylabel("Validation accuracy (%)")
     ax.set_title(f"[{scale}] Rank sweep"); ax.legend(fontsize=8); ax.grid(alpha=0.3)
     fig.tight_layout(); fig.savefig(path, dpi=150); plt.close(fig)
+    return True
+
+
+def plot_memory(memory_dir, out, scales):
+    """memory_profile.py 결과로 peak 메모리 구성을 누적 막대로 그립니다.
+
+    DoRA는 프로파일러가 activation을 분류하지 못해 기타(AUTOGRAD_DETAIL·UNKNOWN)로 잡히므로
+    activation과 기타를 합쳐 한 범주로 표시합니다.
+    """
+    data = {s: json.loads(p.read_text(encoding="utf-8")) for s in scales
+            if (p := Path(memory_dir) / f"memory_{s}.json").exists()}
+    if not data:
+        return False
+    parts = [("Parameters", ["PARAMETER"], "#9aa0a6"),
+             ("Optimizer state", ["OPTIMIZER_STATE"], "#1a73e8"),
+             ("Gradients", ["GRADIENT"], "#e8710a"),
+             ("Activations & other", ["ACTIVATION", "AUTOGRAD_DETAIL", "UNKNOWN", "TEMPORARY",
+                                      "INPUT"], "#188038")]
+    fig, axes = plt.subplots(1, len(data), figsize=(5.5 * len(data), 4.5), squeeze=False)
+    for ax, (scale, rows) in zip(axes[0], data.items()):
+        names = [r["mode"] + (f"-{r['blocks']}" if r["blocks"] else "") for r in rows]
+        bottom = [0.0] * len(rows)
+        for label_, keys, color in parts:
+            vals = [sum(r["breakdown_bytes"].get(k, 0) for k in keys) / 2**20 for r in rows]
+            ax.bar(names, vals, bottom=bottom, label=label_, color=color)
+            bottom = [b + v for b, v in zip(bottom, vals)]
+        ax.set_title(f"[{scale}] Peak training memory (CPU profiler, batch {rows[0]['batch_size']})")
+        ax.set_ylabel("MB")
+        ax.tick_params(axis="x", rotation=45, labelsize=8)
+        ax.grid(axis="y", alpha=0.3)
+    axes[0][0].legend(fontsize=8)
+    fig.tight_layout(); fig.savefig(Path(out) / "memory_breakdown.png", dpi=150); plt.close(fig)
     return True
 
 
@@ -190,6 +222,7 @@ def main(argv=None):
         plot_loss_curves(groups, out / f"loss_curve_{scale}.png", scale)
         plot_rank_sweep(results, out / f"rank_sweep_{scale}.png", scale)
         print(f"그래프 저장: {out}")
+    plot_memory(Path(args.results) / "memory", out, ["light", "basic"])
 
 
 if __name__ == "__main__":
