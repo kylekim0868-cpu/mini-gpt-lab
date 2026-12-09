@@ -33,13 +33,56 @@ flowchart LR
 | 사전 학습 | Next Token Prediction |
 | 미세 조정 | NSMC 영화 리뷰 감성 분류 |
 
+### Fine-tuning 과정에서 생긴 의문
+
+Day 8 과제에서는 사전 학습된 Backbone의 대부분을 Freeze하고,
+마지막 Transformer Block과 Final LayerNorm, Classification Head만 학습하도록 구현했다.
+이 학습 범위는 과제에서 제시한 방식이었다.
+
+```mermaid
+flowchart LR
+    A[Embedding] --> B[Block 1]
+    B --> C[Block 2]
+    C --> D[Final Norm]
+    D --> E[Head]
+
+    classDef frozen fill:#e5e7eb,stroke:#9ca3af,color:#374151
+    classDef trainable fill:#dcfce7,stroke:#16a34a,color:#166534
+
+    class A,B frozen
+    class C,D,E trainable
+```
+
+> 회색: Freeze · 초록색: Trainable (Light 모델 기준, 2 Layers. Basic은 4 Layers 중 마지막 Block만 학습)
+
+> 그런데 왜 마지막 Transformer Block만 학습하는 것일까?
+> 전체 가중치를 학습하는 것과 어떤 차이가 있을까?
+
 ---
 
 ## 02. 문제 인식 및 가설
 
-### 모든 가중치를 학습해야 좋은 성능을 얻을 수 있을까?
+### 학습 범위에 따라 어떤 차이가 발생할까?
 
-Full Fine-tuning은 사전 학습된 모델의 전체 가중치를 학습한다.
+먼저 학습 범위만 바꿔 세 가지 방식을 비교했다.
+(06절 실험과 같은 조건, Seed 3개 평균)
+
+| 비교 항목 | Head-only | Partial FT (Day 8) | Full FT |
+|---|:---:|:---:|:---:|
+| Embedding | 동결 | 동결 | 학습 |
+| 앞쪽 Block | 동결 | 동결 | 학습 |
+| 마지막 Block | 동결 | 학습 | 학습 |
+| Final Norm · Head | 학습 | 학습 | 학습 |
+| 학습 파라미터 (Light / Basic) | 514 / 770 | 198,402 / 445,058 | 532,482 / 2,378,498 |
+| Val Accuracy (Light / Basic) | 56.83% / 55.96% | 61.67% / 60.67% | **63.96% / 65.00%** |
+| Step 시간 (Light / Basic) | 20.3 / 110.1 ms | 30.3 / 136.9 ms | 42.5 / 187.2 ms |
+| Peak Memory (Light / Basic) | 12.6 / 50.0 MB | 26.8 / 91.3 MB | 50.9 / 317.7 MB |
+
+- 학습 범위가 넓어질수록 정확도는 올랐지만, 학습 시간과 메모리도 함께 늘었다.
+- Full Fine-tuning은 가장 정확했지만 Partial보다 시간이 약 1.4배, 메모리가 1.9~3.5배 들었다.
+- Partial Fine-tuning은 비용을 크게 줄였지만 Full보다 정확도가 2.3%p(Light) · 4.3%p(Basic) 낮았다.
+
+처음에는 이 비용 증가가 학습 파라미터에 비례하는 Gradient와 Optimizer State 때문이라고 예상했다.
 
 ```mermaid
 flowchart LR
@@ -49,19 +92,24 @@ flowchart LR
     C --> D
 ```
 
+그렇다면 Block 전체를 학습하지 않고, 기존 가중치는 그대로 둔 채
+가중치의 변화량만 적은 파라미터로 학습할 수 있지 않을까?
+
 ### Hypothesis
 
 > 더 적은 파라미터를 학습하면서 Full Fine-tuning과 비슷한
 > 분류 성능을 유지할 수 있다면 더욱 효율적이지 않을까?
 
-이를 검증하기 위해 두 가지 PEFT 기법을 선택했다.
+이를 검증하기 위해 두 가지 PEFT 기법을 탐색했고,
+위의 세 가지 방식과 같은 조건에서 함께 비교했다.
 
 | 기술 | 도입 목적 |
 |---|---|
-| **LoRA** | 학습 파라미터 감소 |
-| **DoRA** | 저차원 학습의 표현 능력 보완 |
+| **LoRA** | 적은 파라미터로 가중치 변화량만 학습 |
+| **DoRA** | 크기와 방향을 분리해 저차원 학습의 표현 능력 보완 |
 
 ---
+
 
 ## 03. LoRA — 기존 가중치를 변경하지 않고 학습한다면?
 
@@ -350,11 +398,15 @@ Attention의 `W_query`, `W_value` Linear를 Adapter로 바꿔 끼우는 방식�
 ### After
 
 > 우리 Mini GPT에서는 학습 파라미터를 99% 줄여도
-> 학습 시간은 7~9%, 메모리는 약 20%만 줄었고, 정확도는 5%p 이상 낮아졌다.
+> 학습 시간은 7~9%, 메모리는 21~24%만 줄었고(LoRA), 정확도는 5%p 이상 낮아졌다.
 >
 > 모델이 작아서 Full Fine-tuning의 비용을 충분히 감당할 수 있었고,
 > 비용을 줄이는 것이 목적이라면 Adapter보다 학습 범위를 좁히는
 > Partial Fine-tuning이 더 효과적이었다.
+
+처음의 의문("왜 마지막 Block만 학습할까?")에 대한 답도 여기서 얻었다.
+Day 8의 Partial Fine-tuning은 Full 대비 정확도를 2~4%p 내주는 대신
+학습 시간을 약 27~29%, 메모리를 47~71% 줄인, 비용 대비 균형이 좋은 방식이었다.
 
 | 기술 선택 기준 | 고려해야 할 요소 | 이번 실험의 결과 |
 |---|---|---|
