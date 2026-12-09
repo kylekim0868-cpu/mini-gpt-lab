@@ -25,14 +25,6 @@ flowchart LR
     F --> G[감성 분류]
 ```
 
-| 핵심 구현 | 구현 내용 |
-|---|---|
-| Tokenization | Byte-Level BPE |
-| 문맥 표현 | Multi-Head Attention, Causal Masking |
-| 모델 구조 | Decoder-only Transformer |
-| 사전 학습 | Next Token Prediction |
-| 미세 조정 | NSMC 영화 리뷰 감성 분류 |
-
 ### Fine-tuning 과정에서 생긴 의문
 
 Day 8 과제에서는 사전 학습된 Backbone의 대부분을 Freeze하고,
@@ -148,21 +140,12 @@ $$
 W' = W + \frac{\alpha}{r}BA
 $$
 
-### 학습 파라미터 감소 효과
+### Query Linear 1개 기준 93.75% 감소
 
 | 기존 Linear | LoRA (Rank 4) |
 |:---:|:---:|
 | 128 × 128 | (4 × 128) + (128 × 4) |
 | **16,384개** | **1,024개** |
-
-### 93.75% 감소
-
-> Light 모델의 Query Linear 1개 기준
-
-**Trade-off**
-
-Rank가 작아질수록 학습 파라미터는 감소하지만,
-표현할 수 있는 가중치 변화에도 제약이 발생한다.
 
 ---
 
@@ -197,8 +180,6 @@ W' = m \cdot
 {\left\|W + \frac{\alpha}{r}BA\right\|}
 $$
 
-> PyTorch Linear 가중치의 각 행을 기준으로 정규화한다.
-
 <!-- Magnitude와 Direction의 차이를 보여주는 벡터 이미지 삽입 -->
 
 ### LoRA vs DoRA
@@ -210,47 +191,12 @@ $$
 | Magnitude | - | 별도 학습 |
 | 학습 파라미터 | 1,024개 | 1,152개 |
 
-> 128 × 128 Linear 1개, Rank 4 기준. DoRA는 출력 뉴런마다 Magnitude를 1개씩(128개) 더 학습한다.
+> DoRA는 출력 뉴런마다 Magnitude를 1개씩(128개) 더 학습한다.
 
-**Trade-off**
-
-추가적인 파라미터와 정규화 연산을 감수하면서
-가중치 변화의 표현 능력을 보완한다.
 
 ---
 
-## 05. 구현 및 실험 설계
-
-### 동일한 모델, 서로 다른 학습 방식
-
-```mermaid
-flowchart TD
-    A[Pre-trained Mini GPT]
-
-    A --> B[Full Fine-tuning]
-    A --> C[LoRA]
-    A --> D[DoRA]
-
-    B --> B1[전체 가중치 학습]
-    C --> C1[A, B 학습]
-    D --> D1[A, B, Magnitude 학습]
-
-    B1 --> E[NSMC 감성 분류]
-    C1 --> E
-    D1 --> E
-
-    E --> F[Benchmark]
-
-    classDef full fill:#e5e7eb,stroke:#64748b,color:#374151
-    classDef lora fill:#dcfce7,stroke:#16a34a,color:#166534
-    classDef dora fill:#dbeafe,stroke:#2563eb,color:#1e40af
-
-    class B,B1 full
-    class C,C1 lora
-    class D,D1 dora
-```
-
-### 실험 조건
+## 05. 실험 설계
 
 | 항목 | 설정 |
 |---|---|
@@ -260,15 +206,6 @@ flowchart TD
 | Adapter | 모든 Block의 Attention Query · Value, Rank 4, α = 8 |
 | 환경 | CPU · float32 |
 | 반복 | Seed 3개(123 · 124 · 125) 평균 |
-
-### 테스트
-
-| 항목 | 결과 |
-|---|:---:|
-| Adapter 적용 직후 출력이 기존 모델과 동일 | ✅ |
-| 기존 가중치 Freeze · Gradient 전달 | ✅ |
-| DoRA Magnitude · Direction 계산 | ✅ |
-| 기존 Day 2~8 포함 전체 테스트 | ✅ 124 / 124 |
 
 ---
 
@@ -286,18 +223,18 @@ flowchart TD
 | **DoRA** | **14,594 (0.61%)** | 59.0% | **−6.0%p** |
 | Head-only | 770 (0.03%) | 56.0% | −9.0%p |
 
-| Light | Basic |
-|:---:|:---:|
-| ![Accuracy vs Trainable Parameters (Light)](experiments/results/figures/accuracy_vs_params_light.png) | ![Accuracy vs Trainable Parameters (Basic)](experiments/results/figures/accuracy_vs_params_basic.png) |
+![Accuracy vs Trainable Parameters (Basic)](experiments/results/figures/accuracy_vs_params_basic.png)
 
 > **LoRA는 파라미터를 99% 줄였지만, 정확도는 Full보다 5.7%p 낮았다.**
 
 - 파라미터가 34배 많은 Partial(Day 8)이 LoRA보다 정확했다.
-- DoRA와 LoRA는 정확도가 사실상 같았다.
-- 모델이 커져도(Light → Basic) Full과의 차이는 그대로였다.
+- DoRA도 LoRA와 같은 수준이었다.
+- Light 모델에서도 결과는 같았다 (LoRA −5.4%p).
 
 <details>
 <summary>Light 모델 결과 · 평균 ± 표준편차 · 테스트 정확도</summary>
+
+![Accuracy vs Trainable Parameters (Light)](experiments/results/figures/accuracy_vs_params_light.png)
 
 | 학습 방식 | 학습 파라미터 | 검증 정확도 | 테스트 정확도 | Full 대비 |
 |---|---:|---:|---:|---:|
@@ -336,12 +273,8 @@ Basic
 
 ![Peak Memory Breakdown](experiments/results/figures/memory_breakdown.png)
 
-| Light | Basic |
-|:---:|:---:|
-| ![Training Step Time (Light)](experiments/results/figures/cost_light.png) | ![Training Step Time (Basic)](experiments/results/figures/cost_basic.png) |
-
 <details>
-<summary>Light 모델 결과 · 3 Epoch 학습 시간 · 측정 방식</summary>
+<summary>Light 모델 결과 · 측정 방식</summary>
 
 | 학습 방식 | Step 시간 | Peak Memory |
 |---|---:|---:|
@@ -351,20 +284,12 @@ Basic
 | Partial (Day 8) | 30.3 ms (−28.6%) | 26.8 MB (−47.3%) |
 | Head-only | 20.3 ms (−52.3%) | 12.6 MB (−75.2%) |
 
-3 Epoch 학습 시간 (Light / Basic)
-
-| Full | LoRA | DoRA | Partial | Head-only |
-|:---:|:---:|:---:|:---:|:---:|
-| 31.9 / 140.4 s | 29.1 / 130.4 s | 31.9 / 138.6 s | 22.8 / 102.7 s | 15.2 / 82.6 s |
-
 - Step 시간: forward · backward · optimizer만 측정 (평가 제외), Seed 3개 평균
 - Peak Memory: PyTorch 메모리 프로파일러, batch 16, 학습 방식별 1회 측정
 
 </details>
 
 ### Experiment 3. Rank에 따른 성능 변화
-
-![Rank Sweep](experiments/results/figures/rank_sweep_light.png)
 
 **Light 모델**, α / r = 2 고정
 
@@ -374,8 +299,8 @@ Basic
 | 2 | 56.9% | 56.7% |
 | 4 | 58.6% | 58.2% |
 | 8 | 58.4% | 58.3% |
-| *Partial (Day 8)* | *61.7%* | |
-| *Full* | *64.0%* | |
+
+> 비교: Partial (Day 8) 61.7% · Full 64.0%
 
 > **Rank를 8배 늘려도 정확도는 57~59%에 머물렀다.**
 
@@ -383,18 +308,9 @@ Basic
 
 **파라미터 효율성 = 학습 효율성? → 이 모델에서는 아니었다.**
 
-| | 원인 |
-|---|---|
-| **줄일 수 있는 몫이 작다** | 학습 파라미터에 비례하는 메모리(Gradient + Optimizer State)는 Full의 peak 318MB 중 **약 19MB(6%)** |
-| **메모리 대부분은 Activation** | Full peak의 **약 85%**. Adapter가 모든 Block에 있으면 역전파가 첫 Block까지 내려가 Activation이 크게 줄지 않는다 (270 → 222MB) |
-| **DoRA는 연산이 더 든다** | 매 step 가중치를 다시 만들고 정규화해 Full과 학습 시간이 비슷하다 |
-| **Rank는 병목이 아니다** | Rank 1~8의 정확도가 비슷하다. 적용 범위(Q·V만)나 학습률이 더 큰 요인일 수 있다 |
-
-**다음 단계**
-
-- LoRA에 맞는 더 큰 학습률 적용 (이번 실험은 lr 5e-4로 통일)
-- Q·V 외에 K·O·FFN까지 적용 범위 확대
-- 평가 데이터 확대 (검증 800개의 표준오차 약 1.7%p)
+> **줄어든 건 6%, 남은 건 85%**
+> PEFT가 줄일 수 있는 Gradient + Optimizer State는 Full 메모리의 6%(19MB)뿐이었다.
+> 85%를 차지하는 Activation은 Adapter가 모든 Block에 있어 거의 그대로 남았다 (270 → 222MB).
 
 ---
 
@@ -415,14 +331,6 @@ Basic
 
 모델이 작아 Full Fine-tuning의 비용도 충분히 감당할 수 있었고,
 비용을 줄이고 싶다면 Adapter보다 학습 범위를 좁히는 쪽이 효과적이었다.
-
-### 기술 선택 기준
-
-| 질문 | 이번 실험 |
-|---|---|
-| 전체 가중치를 학습할 여유가 있는가? | ✅ Full도 318MB(Basic) |
-| 파라미터를 줄이면 성능이 얼마나 떨어지는가? | ❌ LoRA · DoRA는 −5%p 이상 |
-| 실제 시간과 메모리가 줄어드는가? | ❌ −7~9% · −21~24% |
 
 **PEFT가 빛나는 상황**
 
