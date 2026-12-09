@@ -250,28 +250,6 @@ flowchart TD
     class D,D1 dora
 ```
 
-Attention의 `W_query`, `W_value` Linear 자리에 Adapter를 끼워 넣는다.
-
-| 파일 | 역할 |
-|---|---|
-| [`lora.py`](src/adapters/lora.py) | `LoRALinear` — `W + (α/r)BA` |
-| [`dora.py`](src/adapters/dora.py) | `DoRALinear` — Magnitude × 정규화된 Direction |
-| [`inject.py`](src/adapters/inject.py) | 학습 방식별 Freeze 범위 설정 · Adapter 주입 |
-| [`peft_benchmark.py`](experiments/peft_benchmark.py) | 학습 · 평가 · 시간 기록 |
-| [`memory_profile.py`](experiments/memory_profile.py) | 학습 step 메모리 구성 측정 |
-
-### 비교한 학습 방식
-
-| 학습 방식 | 학습 대상 |
-|---|---|
-| Head-only | Head · Final Norm |
-| Partial (Day 8) | Head · Final Norm · **마지막 Block** |
-| Full | **모델 전체** |
-| LoRA | Head · Final Norm · **모든 Block의 Q·V에 A, B** |
-| DoRA | Head · Final Norm · **모든 Block의 Q·V에 A, B, Magnitude** |
-
-> LoRA · DoRA: Rank 4, α = 8
-
 ### 실험 조건
 
 | 항목 | 설정 |
@@ -279,6 +257,7 @@ Attention의 `W_query`, `W_value` Linear 자리에 Adapter를 끼워 넣는다.
 | 모델 | Light (2 Layers) · Basic (4 Layers), 같은 사전 학습 Checkpoint |
 | 데이터 | NSMC 학습 4,000 · 검증 800 · 테스트 800 |
 | 학습 | AdamW · lr 5e-4 · weight decay 0.1 · batch 16 · 3 epoch |
+| Adapter | 모든 Block의 Attention Query · Value, Rank 4, α = 8 |
 | 환경 | CPU · float32 |
 | 반복 | Seed 3개(123 · 124 · 125) 평균 |
 
