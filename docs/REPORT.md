@@ -4,18 +4,17 @@
 
 ## 0. 반·팀원
 
-| 반 | 팀명 | 팀원 | 구현·리뷰 방식 |
-|---|---|---|---|
-|301|3조|김영민|구현: Day별 TODO 코드 구현 / 리뷰: Day별 코어타임 때 LEARNING_LOG.md, REPORT.md파일로 리뷰|
-|301|3조|김민희|구현: Day별 TODO 코드 구현 / 리뷰: Day별 코어타임 때 LEARNING_LOG.md, REPORT.md파일로 리뷰|
-|301|3조|백찬|구현: Day별 TODO 코드 구현 / 리뷰: Day별 코어타임 때 LEARNING_LOG.md, REPORT.md파일로 리뷰|
+| 반   | 팀명 | 팀원  | 구현·리뷰 방식                                                                |
+| --- | -- | --- | ----------------------------------------------------------------------- |
+| 301 | 3조 | 김영민 | 구현: Day별 TODO 코드 구현 / 리뷰: Day별 코어타임 때 LEARNING_LOG.md, REPORT.md 파일로 리뷰 |
+| 301 | 3조 | 김민희 | 구현: Day별 TODO 코드 구현 / 리뷰: Day별 코어타임 때 LEARNING_LOG.md, REPORT.md 파일로 리뷰 |
+| 301 | 3조 | 백찬  | 구현: Day별 TODO 코드 구현 / 리뷰: Day별 코어타임 때 LEARNING_LOG.md, REPORT.md 파일로 리뷰 |
 
 ---
 
 ## 1. 전체 흐름
 
 text -> token -> Dataset -> attention -> GPT -> loss·classification이 어떻게 연결되는지 설명합니다.
-대표 tensor 상태는 `python tools/selfcheck.py --day 7 --trace`로 확인할 수 있습니다.
 
 ```text
 text
@@ -29,7 +28,48 @@ text
 -> out_head 교체 -> 마지막 non-pad 위치 logits (B, 2)
 ```
 
-설명:
+### ① BPE — 자연어의 수치화
+
+- UTF-8 Byte 변환 및 빈도 기반 Token Pair 병합
+- Vocabulary 구성 및 Token ID 변환
+
+### ② Dataset — 학습 데이터 구성
+
+- Sliding Window를 통한 Input·Target 생성
+- 한 칸씩 어긋난 시퀀스를 이용한 자기지도학습
+
+### ③ Embedding — 벡터 표현
+
+- Token Embedding: Token ID를 학습 가능한 벡터로 변환
+- Positional Embedding: Token의 위치 정보 반영
+
+### ④ Attention — 문맥 표현 계산
+
+- Q, K, V를 이용한 Token 간 관계 계산
+- Causal Mask를 통한 미래 Token 참조 제한
+- Multi-Head Attention을 통한 다양한 문맥 표현 계산
+
+### ⑤ Transformer Block — 문맥 표현 변환
+
+- Attention: Token 간 정보 교환
+- FeedForward: Token별 Feature 변환
+- LayerNorm: Feature 정규화
+- Residual Connection: 기존 표현을 더하고 Gradient 전달 보조
+
+### ⑥ GPT — 사전 학습 및 생성
+
+- Output Head: 문맥 벡터를 Vocabulary 크기의 Logits로 변환
+- Cross Entropy: 다음 Token 예측 오차 계산
+- Backpropagation 및 Optimizer: 모델 파라미터 학습
+- Generation: 다음 Token을 생성하고 입력에 추가하는 과정 반복
+
+### ⑦ Fine-tuning — 감성 분류
+
+- 사전 학습된 Backbone 재사용
+- Classification Head 교체 및 일부 계층 Unfreeze
+- 마지막 non-pad 위치의 Logits를 이용한 리뷰 단위 분류
+
+**핵심:** 동일한 GPT Backbone을 사용하지만 사전 학습과 감성 분류는 예측 대상, Loss 계산 단위, 학습 대상 파라미터가 다르다.
 
 ---
 
@@ -38,28 +78,30 @@ text
 판단한 지점과 틀리기 쉬운 부분을 씁니다.
 
 ### 2.1 BPE (`get_pair_counts`, `merge_pair`, `train`)
+
 - `get_pair_counts()`: 인접한 Token Pair를 튜플로 구성하고 딕셔너리를 통해 등장 빈도를 계산했다. 빈도 계산 시 겹치는 Pair도 포함한다.
 - `merge_pair()`: 병합에 사용된 Token이 다시 사용되지 않도록 구현했다. 원본 리스트를 변경하지 않고 새로운 리스트를 반환하도록 했다.
 - `train()`: 가장 빈도가 높은 Pair를 선택하여 병합하고 새로운 Token을 Vocabulary에 등록한다. 목표 Vocabulary 크기에 도달하거나 병합할 Pair가 없거나 최대 빈도가 2 미만이면 학습을 종료한다.
 
 **구현 시 판단한 부분**
 
-- `merges`는 특정 Pair를 조회하기보다 학습된 병합 규칙을 순서대로 적용하기 때문에 리스트를 유지했다.
-- 초기 Vocabulary 크기와 병합 순서를 통해 새로운 Token ID를 구할 수 있으므로 `merges`에는 병합 대상인 Pair만 저장한다.
-- `encode()`에서 임의로 새로운 Token ID를 생성하면 학습된 모델의 Embedding Table 범위를 벗어날 수 있다. 따라서 학습된 Vocabulary와 병합 규칙을 유지해야 한다.
+- **자료구조 선택:** `merges`는 병합 규칙을 순서대로 적용해야 하므로 리스트를 유지했다.
+- **저장 데이터 범위:** 초기 Vocabulary 크기와 병합 순서를 통해 새로운 Token ID를 구할 수 있으므로 병합 대상 Pair만 저장하도록 했다.
+- **종료 조건:** 병합 가능한 Pair가 없거나 최대 빈도가 2 미만인 경우 학습을 종료하도록 조건을 수정했다.
+
 ### 2.2 Dataset (`GPTDatasetV1`)·Embedding
+
 - `GPTDatasetV1`: Sliding Window를 통해 Input과 Target을 한 칸씩 어긋나게 구성하고 Tensor로 변환하여 저장한다.
 - DataLoader: 개별 학습 샘플을 Batch 단위로 묶어 전달한다.
 - Embedding: Token 벡터와 위치 벡터를 원소별로 더하여 (B, T, C) 형태의 입력을 구성한다.
 
 **구현 시 판단한 부분**
 
-- Target까지 확보하기 위해 순회 종료 조건을 `len(token_ids) - max_length`로 설정했다.
-- Input과 Target을 각각 리스트에 누적하고 동일한 인덱스로 학습 샘플의 대응 관계를 유지했다.
-- stride는 데이터 활용도와 연산 비용 사이에 Trade-off가 존재한다.
-- Batch 내부의 학습 샘플은 서로 문맥을 공유하지 않는다.
-- Positional Embedding은 동일한 위치 벡터를 공유하므로 Broadcasting을 통해 각 샘플에 더할 수 있다.
+- **순회 범위:** Input의 마지막 Token 이후에 Target으로 사용할 Token이 하나 더 필요하므로 종료 조건을 `len(token_ids) - max_length`로 설정했다.
+- **데이터 저장:** 반복문에서 Tensor를 덮어쓰는 문제가 발생하여 Input과 Target을 각각 리스트에 `append()`하는 방식으로 변경했다.
+
 ### 2.3 Attention (single-head, causal multi-head)
+
 #### 2.3.1 Single-Head Attention (`scaled_dot_product_attention`)
 
 - Query와 Key의 내적을 통해 Attention Score를 계산한다.
@@ -69,19 +111,16 @@ text
 
 **구현 시 판단한 부분**
 
-- Q, K, V를 분리하여 Token의 참조 비중과 전달할 벡터 표현을 각각 학습할 수 있도록 한다.
-- Key 벡터 차원의 제곱근으로 Attention Score를 나누어 Softmax 포화 현상과 Gradient 감소를 완화한다.
-- Softmax 이전에 미래 Token의 Score를 -inf로 변경하여 별도의 재정규화 없이 미래 Token의 Attention Weight를 0으로 만든다.
-- Day 5의 Multi-Head Attention에서도 재사용할 수 있도록 Batch와 Head 축에 의존하지 않고 마지막 두 축을 기준으로 연산한다.
-- Mask의 생성과 적용 책임을 분리하고 외부에서 전달받은 Mask를 Broadcasting하여 적용한다.
-- Dropout 적용 이후에는 각 행의 합이 1이라는 조건이 성립하지 않을 수 있으므로 Context Vector 계산에 사용하는 Weight와 반환하는 Weight를 구분한다.
+- **함수 재사용:** Multi-Head Attention에서도 기존 Attention 함수를 사용할 수 있도록 마지막 두 축을 기준으로 행렬곱을 수행하도록 구성했다.
+- **반환값 구분:** Dropout 적용 이후 Attention Weight의 행의 합이 1이 아닐 수 있으므로 Context Vector 계산에 사용하는 Weight와 반환하는 Weight를 구분했다.
 
 #### 2.3.2 Multi-Head Attention
 
 - 기존 Single-Head Attention을 확장하여 여러 Head에서 독립적으로 문맥 정보를 계산하도록 구현했다.
-- 각 Head마다 Attention 함수를 반복 호출하는 대신 Q, K, V Projection 결과를 4차원 Tensor로 분리하고, Batched Matrix Multiplication을 통해 한 번에 Attention 연산을 수행하도록 구성했다.
+- Q, K, V Projection 결과를 4차원 Tensor로 분리하고 Batched Matrix Multiplication을 통해 Attention 연산을 수행하도록 구성했다.
 
 **구현 흐름**
+
 ```text
 Input Embedding
        ↓
@@ -102,45 +141,316 @@ Output Projection
 
 **구현 시 판단한 부분**
 
-- **Attention 함수 재사용:** Head별로 함수를 반복 호출하지 않고 Batch와 Head 축을 유지한 상태에서 행렬곱을 수행하도록 구현했다.
-- **Mask 처리:** 모든 Batch와 Head에 동일한 Causal Mask가 적용되므로 (T, T) 크기의 Mask를 Broadcasting하여 사용하도록 구성했다.
-- **Head 결합:** 서로 다른 Token의 정보가 섞이지 않도록 transpose()로 축을 복원한 후 contiguous()와 view()를 사용하여 동일한 Token의 Head 정보를 결합하도록 했다.
-- **메모리 복사:** 불필요한 데이터 복사를 줄이기 위해 transpose()로 축을 변경하고, view()를 사용하기 직전에 contiguous()를 적용하도록 구성했다.
-
+- **연산 방식:** Head별로 Attention 함수를 반복 호출하는 대신 Batch와 Head 축을 유지한 상태에서 Batched Matrix Multiplication을 수행하도록 구성했다.
+- **Mask 비활성화:** `causal_mask=False`인 경우에도 Mask가 전달되는 문제가 발생하여 `None`을 전달하도록 수정했다.
+- **Head 결합:** 출력 Shape가 정상임에도 미래 Token을 변경했을 때 과거 Token의 출력이 변경됐다. Token과 Head의 대응 관계를 유지하기 위해 Head 결합 전에 `transpose(1, 2)`를 적용했다.
+- **Tensor 메모리 처리:** `transpose()`로 축을 변경한 후 Head 결합에 필요한 `view()`를 사용하기 직전에 `contiguous()`를 적용했다.
 
 ### 2.4 Block·GPT (LayerNorm, FeedForward, TransformerBlock, GPTModel, `calc_loss_batch`, generation)
+
+#### 2.4.1 LayerNorm
+
+- 각 Token의 Feature 축을 기준으로 평균과 분산을 계산하고 정규화를 수행하도록 구현했다.
+- 학습 가능한 Scale과 Shift 파라미터를 사용하여 정규화된 표현을 다시 조정할 수 있도록 했다.
+
+#### 2.4.2 FeedForward
+
+- Linear 연산을 통해 Embedding Dimension을 확장하고 GELU 활성화 함수를 적용한 뒤 기존 차원으로 복원하도록 구현했다.
+
+```text
+(B, T, C)
+-> Linear(C, 4C)
+-> GELU
+-> Linear(4C, C)
+-> (B, T, C)
+```
+
+#### 2.4.3 TransformerBlock
+
+- LayerNorm, Multi-Head Attention, FeedForward, Dropout, Residual Connection을 연결하여 하나의 Transformer Block을 구성했다.
+
+```text
+입력 x
+  -> LayerNorm
+  -> Multi-Head Attention
+  -> Dropout
+  -> 입력 x와 합산
+  -> LayerNorm
+  -> FeedForward
+  -> Dropout
+  -> FeedForward 이전 입력과 합산
+```
+
+#### 2.4.4 GPTModel
+
+- Token Embedding, Positional Embedding, Dropout, Transformer Blocks, Final LayerNorm, Output Head를 연결하여 GPTModel을 구성했다.
+
+```text
+Input IDs                        (B, T)
+Token Embedding                  (B, T, C)
+Position Embedding               (T, C)
+Embedding 합산                    (B, T, C)
+Transformer Blocks               (B, T, C)
+Final LayerNorm                  (B, T, C)
+Output Head                      (B, T, V)
+```
+
+**구현 시 판단한 부분**
+
+- **입력 길이 처리:** `in_idx.shape` 전체를 Sequence Length로 사용했던 부분을 수정하고, Batch Size와 Sequence Length를 분리하여 실제 입력 길이만큼 Positional Embedding을 조회하도록 했다.
+
+#### 2.4.5 Loss (`calc_loss_batch`)
+
+- Input Batch와 Target Batch를 지정된 Device로 이동한다.
+- 모델의 Forward를 통해 다음 Token에 대한 Logits를 계산한다.
+- Logits와 Target의 Shape를 Cross Entropy가 요구하는 형태로 변환하고 평균 Loss를 반환한다.
+
+| 구분     | 변환 전      | 변환 후       |
+| ------ | --------- | ---------- |
+| Logits | (B, T, V) | (B × T, V) |
+| Target | (B, T)    | (B × T,)   |
+| Loss   | -         | Scalar     |
+
+**구현 시 판단한 부분**
+
+- **Tensor 변환 방식:** Logits와 Target의 대응 관계를 유지하기 위해 Logits에는 `flatten(0, 1)`을 적용하고 Target에는 `flatten()`을 적용했다. Vocabulary 축은 유지하도록 했다.
+
+#### 2.4.6 Generation (`generate_text_simple`)
+
+- 입력 Token 시퀀스에 대한 Forward를 수행하고 마지막 위치의 Logits를 사용하여 다음 Token을 선택한다.
+- 생성된 Token을 기존 입력 시퀀스에 추가하고 같은 과정을 반복하도록 구현했다.
+
+```text
+Input Token IDs
+-> Context Length 범위로 제한
+-> GPTModel Forward
+-> 마지막 위치 Logits 선택
+-> argmax
+-> 기존 Token 시퀀스에 추가
+-> 반복
+```
+
+**구현 시 판단한 부분**
+
+- **Context 범위 처리:** 입력 Token 개수보다 Context Length가 큰 경우 단일 음수 인덱싱으로 IndexError가 발생했다. `idx[:, -context_size:]`로 변경하여 입력 길이와 관계없이 최근 Context 범위를 가져오도록 했다.
+
 ### 2.5 분류 (`prepare_for_classification`, `last_token_logits`)
+
+#### 2.5.1 분류 모델 준비 (`prepare_for_classification`)
+
+- 사전 학습된 GPTModel의 모든 파라미터를 동결한다.
+- 기존 Output Head의 입력 차원을 유지하고 출력 차원을 `num_classes`로 변경한다.
+- 마지막 Transformer Block과 Final LayerNorm의 동결을 해제한다.
+- 기존 모델을 재사용하여 감성 분류 Fine-tuning이 가능한 상태로 변경한다.
+
+**학습 대상 파라미터**
+
+| 모듈                                | 학습 여부    |
+| --------------------------------- | -------- |
+| Token Embedding                   | Freeze   |
+| Position Embedding                | Freeze   |
+| 마지막 Block을 제외한 Transformer Blocks | Freeze   |
+| 마지막 Transformer Block             | Unfreeze |
+| Final LayerNorm                   | Unfreeze |
+| 새로운 Classification Head           | Unfreeze |
+
+**구현 시 판단한 부분**
+
+- **입력 차원 참조:** 모델 설정에서 `emb_dim`을 별도로 가져오는 대신 기존 Output Head의 `in_features`를 사용하여 입력 차원을 설정했다.
+- **Freeze 순서:** 새로운 Classification Head까지 동결되는 것을 방지하기 위해 기존 모델의 파라미터를 먼저 동결한 후 Output Head를 교체하도록 했다.
+
+#### 2.5.2 마지막 유효 Token의 Logits 추출 (`last_token_logits`)
+
+- 모델의 전체 Logits를 계산한다.
+- Boolean Mask를 이용하여 Padding이 아닌 유효 Token을 구분한다.
+- Token 축을 합산하여 리뷰별 유효 Token의 개수를 계산한다.
+- 유효 Token 개수에서 1을 빼 마지막 유효 Token의 인덱스를 구한다.
+- 모든 Token이 Padding인 경우 `clamp(min=0)`으로 인덱스를 0으로 변경한다.
+- Advanced Indexing을 이용하여 각 리뷰의 마지막 유효 위치에 해당하는 Logits를 추출한다.
+
+**구현 흐름**
+
+```text
+Input IDs                       (B, T)
+-> GPTModel                     (B, T, 2)
+
+Input IDs
+-> Boolean Mask                 (B, T)
+-> 유효 Token 개수               (B,)
+-> 마지막 유효 Token 인덱스       (B,)
+
+전체 Logits + 마지막 유효 위치
+-> 리뷰별 Logits 추출            (B, 2)
+```
+
+**구현 시 판단한 부분**
+
+- **유효 Token 탐색:** 오른쪽 Padding을 사용하는 조건에서 Boolean Mask와 `sum(dim=1)`을 이용하여 리뷰별 마지막 유효 Token의 위치를 계산하도록 했다.
+- **경계 조건 처리:** 모든 Token이 Padding인 경우 인덱스가 -1이 되므로 `clamp(min=0)`을 적용하여 과제에서 요구하는 첫 번째 위치를 선택하도록 했다.
+- **Logits 추출 방식:** 리뷰별 인덱스와 마지막 유효 Token의 인덱스를 대응시켜 Advanced Indexing으로 필요한 Logits를 한 번에 추출하도록 했다.
+
+#### 2.5.3 사전 학습과 감성 분류의 학습 방식 비교
+
+| 구분              | 사전 학습               | 감성 분류                                |
+| --------------- | ------------------- | ------------------------------------ |
+| 학습 목적           | 다음 Token 예측         | 리뷰 전체의 긍정·부정 분류                      |
+| 정답              | 원본 텍스트의 다음 Token ID | 리뷰의 정답 클래스                           |
+| 전체 Logits       | (B, T, V)           | (B, T, 2)                            |
+| Loss 계산용 Logits | (B × T, V)          | (B, 2)                               |
+| Target Shape    | (B × T,)            | (B,)                                 |
+| 개별 Loss 개수      | B × T               | B                                    |
+| 평균 Loss         | Scalar              | Scalar                               |
+| 학습 방식           | 자기지도학습              | 지도학습                                 |
+| 학습 대상           | 사전 학습 모델 파라미터       | 지정된 일부 Backbone과 Classification Head |
+
+두 방식 모두 Cross Entropy를 사용하지만 사전 학습은 각 Token 위치가 하나의 예측 문제이며 감성 분류는 각 리뷰가 하나의 예측 문제다.
+
+감성 분류에서는 분류 정확도를 추가로 측정한다. Accuracy는 정답을 맞힌 비율을 확인하는 지표이며, Cross Entropy는 정답 클래스에 할당한 확률을 바탕으로 오차를 측정한다.
+
+Accuracy는 모델의 성능을 평가하는 데 사용하지만 argmax와 정답 비교 연산을 기반으로 하므로 일반적인 역전파의 학습 목적 함수로 사용하기 어렵다.
 
 ---
 
 ## 3. 검증 결과
 
-### 2.1 BPE 
-    - `TestGetPairCounts`: 단위 테스트 통과
-    - `TestMergePair`: 단위 테스트 통과
-    - `TestTrain`: 손으로 계산한 병합 순서 및 Vocabulary 매핑 검증 진행
-### 2.2 Dataset·Embedding
-    - Input과 Target의 길이 및 한 칸 차이 확인
-    - stride에 따른 샘플 수와 중복 Token 비교
-    - Embedding 전후 Shape을 예시로 계산
-### 2.3 Attention
-    - Q, K, V 및 Attention 연산 단계별 Shape를 손으로 계산
-    - Attention Score 간의 차이에 따른 Softmax 출력값 비교
-    - Causal Mask 적용 전후의 Attention Weight 및 행의 합 비교
-    - 미래 Token의 Value를 변경했을 때 이전 Token의 Context Vector가 유지되는지 손으로 계산
-    - 3차원 및 4차원 Tensor의 전치와 행렬곱 결과 Shape 확인
-    - Dropout 적용 전후의 Attention Weight 및 행의 합 비교
-    - Head 분리 및 결합: 지정된 Shape 유지 
-    - Attention Weight: (B, H, T, T) 유지 
-    - Causal Mask 활성화: 미래 Token 참조 차단
-    - Causal Mask 비활성화: 미래 Token 참조 허용 
-    - Causality: 미래 Token 변경 시 과거 출력 유지 
-    - Gradient 전달: 학습 가능한 파라미터에 Gradient 전달
+### 3.1 BPE
 
-- 전체 테스트 결과 (`python tools/selfcheck.py --all`):
-- 초기 loss와 `ln(vocab_size)` 비교: ____ vs ____
-- causal mask 확인 (mask 적용 전·후 attention matrix, 미래 token 변경 실험):
-- tiny-batch overfit: 초기 loss ____ -> 최종 loss ____ (____ step)
+- `TestGetPairCounts`: 단위 테스트 통과
+- `TestMergePair`: 단위 테스트 통과
+- `TestTrain`: 손으로 계산한 병합 순서 및 Vocabulary 매핑 검증 진행
+- 겹치는 Pair의 빈도 계산과 실제 병합 과정의 차이 확인
+- 빈도 2 미만의 Pair에 대한 종료 조건 확인
+- 동일한 빈도의 Pair가 존재할 경우 선택 순서 확인
+
+### 3.2 Dataset·Embedding
+
+- Input과 Target의 길이 및 한 칸 차이 확인
+- stride에 따른 샘플 수와 중복 Token 비교
+- Embedding 전후 Shape를 예시로 계산
+- Token Embedding과 Positional Embedding의 Broadcasting 확인
+- Batch 내부의 샘플이 독립적으로 처리되는 구조 확인
+
+### 3.3 Attention
+
+- Q, K, V 및 Attention 연산 단계별 Shape를 손으로 계산
+- Attention Score 간의 차이에 따른 Softmax 출력값 비교
+- Causal Mask 적용 전후의 Attention Weight 및 행의 합 비교
+- 미래 Token의 Value를 변경했을 때 이전 Token의 Context Vector가 유지되는지 손으로 계산
+- 3차원 및 4차원 Tensor의 전치와 행렬곱 결과 Shape 확인
+- Dropout 적용 전후의 Attention Weight 및 행의 합 비교
+- Head 분리 및 결합: 지정된 Shape 유지
+- Attention Weight: (B, H, T, T) 유지
+- Causal Mask 활성화: 미래 Token 참조 차단
+- Causal Mask 비활성화: 미래 Token 참조 허용
+- Causality: 미래 Token 변경 시 과거 출력 유지
+- Gradient 전달: 학습 가능한 파라미터에 Gradient 전달
+
+### 3.4 Block·GPT
+
+#### LayerNorm 및 FeedForward
+
+| 검증 항목               | 검증 내용                             | 결과              |
+| ------------------- | --------------------------------- | --------------- |
+| LayerNorm 단위 테스트    | Feature 축 정규화 및 입력·출력 Shape 확인    | 4개 통과           |
+| FeedForward 단위 테스트  | Feature 차원 확장 및 복원                | 4개 통과           |
+| Residual Connection | 입력과 출력의 Shape 일치 및 Gradient 전달 원리 | 개념·코드 검토        |
+| TransformerBlock    | Attention과 FeedForward 연결 구조      | Day 7 통합 테스트 수행 |
+
+#### GPTModel·Loss·Generation
+
+실행 명령어:
+
+```bash
+python tools/selfcheck.py --day 7 --trace
+```
+
+실행 결과:
+
+```text
+28 passed in 4.16s
+```
+
+Smoke 설정에서 확인한 대표 Tensor 상태는 다음과 같다.
+
+| 검증 항목               | 실제 확인한 Shape |
+| ------------------- | ------------ |
+| Input IDs           | (2, 8)       |
+| Token Embedding     | (2, 8, 64)   |
+| Position Embedding  | (8, 64)      |
+| Embedding 합산        | (2, 8, 64)   |
+| TransformerBlock 출력 | (2, 8, 64)   |
+| Final LayerNorm 출력  | (2, 8, 64)   |
+| Output Head 출력      | (2, 8, 300)  |
+| 모델 전체 파라미터 수        | 140,160개     |
+
+Selfcheck 결과를 통해 Embedding부터 Output Head까지 모듈 간 Shape가 유지되고 Vocabulary 크기에 해당하는 Logits가 생성되는 것을 확인했다.
+
+또한 Causal Mask가 적용된 Attention Score에서 미래 Token 위치가 -inf로 설정되고 Softmax 이후 해당 위치의 Attention Weight가 0이 되는 것을 확인했다.
+
+- Logits의 마지막 Vocabulary 축을 유지한 상태에서 Batch 축과 Token 축을 Flatten하도록 구현했다.
+- Target은 개별 Token 위치와 대응할 수 있도록 1차원 Tensor로 변환했다.
+- Generation에서 마지막 위치의 Logits로 다음 Token을 선택하고 기존 Token 시퀀스에 추가하도록 구현했다.
+- Day 7 Selfcheck 전체 테스트 28개 통과를 확인했다.
+
+### 3.5 분류
+
+#### `prepare_for_classification`
+
+| 검증 항목                 | 기대 결과                                                  |
+| --------------------- | ------------------------------------------------------ |
+| Output Head 교체        | 입력 차원 유지, 출력 차원 num_classes                            |
+| Backbone 동결           | 앞쪽 Transformer Blocks 및 Embedding의 requires_grad=False |
+| 마지막 Block 동결 해제       | requires_grad=True                                     |
+| Final LayerNorm 동결 해제 | requires_grad=True                                     |
+| Classification Head   | requires_grad=True                                     |
+
+전체 Fine-tuning 테스트와 Day 8 Selfcheck의 통과를 확인했다. 개별 테스트별 입력 및 Assertion 내용은 별도 확인이 필요하다.
+
+#### `last_token_logits`
+
+| 테스트                                       | 검증 목적                           | 결과   |
+| ----------------------------------------- | ------------------------------- | ---- |
+| `test_uses_last_non_pad_position`         | 마지막 non-pad 위치의 Logits 선택       | PASS |
+| `test_matches_manual_position`            | 직접 지정한 위치의 Logits와 구현 결과 일치     | PASS |
+| `test_all_pad_sample_uses_first_position` | 모든 Token이 Padding일 때 첫 번째 위치 선택 | PASS |
+
+실행 결과:
+
+```text
+tests/test_finetune.py::TestLastTokenLogits::test_uses_last_non_pad_position PASSED
+tests/test_finetune.py::TestLastTokenLogits::test_matches_manual_position PASSED
+tests/test_finetune.py::TestLastTokenLogits::test_all_pad_sample_uses_first_position PASSED
+```
+
+추가 실행:
+
+```bash
+pytest tests/test_finetune.py -v
+python tools/selfcheck.py --day 8
+```
+
+- 전체 Fine-tuning 테스트: 통과
+- Day 8 Selfcheck: 통과
+- 전체 테스트 개수와 소요 시간: 미확인
+
+개별 함수의 구현이 과제에서 요구하는 조건을 충족하는 것과 실제 데이터에서 모델이 충분한 감성 분류 성능을 달성하는 것은 별개의 검증 대상이다.
+
+### 전체 검증 결과
+
+- 전체 테스트 결과 (`python tools/selfcheck.py --all`): 미확인
+- 초기 loss와 `ln(vocab_size)` 비교: 실제 초기 Loss 미측정
+- causal mask 확인 (mask 적용 전·후 attention matrix, 미래 token 변경 실험): 손계산 및 Day 7 Trace를 통해 미래 Token의 참조 제한 확인
+- tiny-batch overfit: 초기 loss \_\_\_\_ -> 최종 loss \_\_\_\_ (\_\_\_\_ step), 실제 측정값 확인 필요
+
+| 규모    | vocab_size | 균등 확률 가정 시 초기 Loss |
+| ----- | ---------: | -----------------: |
+| Smoke |        300 |    ln(300) ≈ 5.704 |
+| Light |      1,000 |  ln(1,000) ≈ 6.908 |
+| Basic |      3,000 |  ln(3,000) ≈ 8.006 |
+
+위 수치는 이론적인 비교 기준이며 실제 모델에서 측정한 초기 Loss가 아니다.
+
+Tiny-batch overfit은 작은 데이터에서 Loss가 감소하는지 확인하여 학습 파이프라인과 Gradient 전달을 검증하는 과정이다. 해당 결과만으로 모델의 일반화 성능을 판단할 수는 없다.
 
 ---
 
@@ -148,49 +458,118 @@ Output Projection
 
 완료하지 못한 규모는 중단한 위치, 실행 환경, 확인한 결과를 기록합니다.
 
-| 규모 | vocab | context | parameter 수 | step | 실행 범위 | train loss 변화 | validation loss 변화 |
-|---|---:|---:|---:|---:|---|---|---|
-| Smoke | 300 | 32 | | | | | |
-| Light | 1000 | 64 | | | | | |
-| Basic | 3000 | 128 | | | | | |
+| 규모    | vocab | context | parameter 수 | step | 실행 범위                      | train loss 변화 | validation loss 변화 |
+| ----- | ----: | ------: | ----------: | ---: | -------------------------- | ------------- | ------------------ |
+| Smoke |   300 |      32 |     140,160 |  미확인 | Day 7 Trace 및 단위·통합 테스트 확인 | 미측정           | 미측정                |
+| Light |  1000 |      64 |         미확인 |  미확인 | 실행 결과 확인 필요                | 미측정           | 미측정                |
+| Basic |  3000 |     128 |         미확인 |  미확인 | 실행 결과 확인 필요                | 미측정           | 미측정                |
 
-- 실행 환경 (로컬 CPU / Colab GPU 등):
-- loss curve: (이미지 첨부)
-- 완료한 가장 큰 규모의 생성 예시 (prompt, 생성 방식, 결과):
-- 감성 분류 실행 조건 (backbone, 데이터 수, max_length, epoch):
-- 감성 분류 loss, 관찰 정확도, 예측 예시:
+- 실행 환경 (로컬 CPU / Colab GPU 등): 실제 학습 환경 기록 필요
+- loss curve: (이미지 첨부 예정)
+- 완료한 가장 큰 규모의 생성 예시 (prompt, 생성 방식, 결과): 실제 생성 결과 기록 필요
+- 감성 분류 실행 조건 (backbone, 데이터 수, max_length, epoch): 실제 실행 설정 기록 필요
+- 감성 분류 loss, 관찰 정확도, 예측 예시: 실제 측정 후 기록
+
+### 감성 분류 실행 결과
+
+| 측정 항목               | Smoke | Light | Basic |
+| ------------------- | ----- | ----- | ----- |
+| 사전 학습 Checkpoint    | 미확인   | 미확인   | 미확인   |
+| 학습 데이터 수            | 미확인   | 미확인   | 미확인   |
+| Batch Size          | 미확인   | 미확인   | 미확인   |
+| max_length          | 미확인   | 미확인   | 미확인   |
+| Epoch               | 미확인   | 미확인   | 미확인   |
+| Learning Rate       | 미확인   | 미확인   | 미확인   |
+| Train Loss          | 미측정   | 미측정   | 미측정   |
+| Validation Loss     | 미측정   | 미측정   | 미측정   |
+| Train Accuracy      | 미측정   | 미측정   | 미측정   |
+| Validation Accuracy | 미측정   | 미측정   | 미측정   |
+| Test Accuracy       | 미측정   | 미측정   | 미측정   |
+| 학습 시간               | 미측정   | 미측정   | 미측정   |
+
+### 결과를 판단하는 기준
+
+- Train Loss가 감소하는지 확인하여 모델이 학습 데이터에 적응하고 있는지 판단한다.
+- Validation Loss와 Accuracy를 함께 확인하여 학습 데이터에 대한 적응이 미학습 데이터에서도 성능 향상으로 이어지는지 확인한다.
+- Train 성능은 향상되지만 Validation 성능이 하락한다면 과적합 가능성을 검토한다.
+- 모델 선택 및 학습 조건 변경에는 Validation Dataset을 사용한다.
+- Test Dataset은 최종적으로 선택한 모델의 일반화 성능을 평가하는 데 사용한다.
+- Test Dataset을 반복 평가하는 것 자체가 문제가 되는 것은 아니지만 평가 결과를 모델 개선과 선택에 사용하면 독립적인 최종 평가의 목적을 잃게 된다.
 
 ---
 
 ## 5. 오류와 해결
 
-| 증상 (오류 메시지) | 최소 입력 | 실제 tensor 상태·실패한 불변조건 | 원인 | 수정 후 검증 |
-|---|---|---|---|---|
-| Tensor 덮어쓰기 | 반복문에서 Tensor 대입 | 이전 학습 샘플이 유지되지 않음 | 리스트에 추가하지 않고 객체를 대체함 | `append()`로 수정, 코드 검토 |
-| `test_mask_off_sees_future` 실패 | `causal_mask=False` | Mask가 비활성화되어도 미래 Token을 참조하지 못함 | `else`에서 `self.mask`를 전달함 | `None` 전달로 수정, 테스트 재검증 필요 |
-| `test_changing_future_does_not_change_past` 실패 | Head 2개 이상, 미래 Token 변경 | 출력 Shape는 정상이지만 서로 다른 Token의 Context Vector가 섞여 과거 출력의 불변조건을 위반함 | Head 결합 전 `transpose(1, 2)` 누락 | `(B, H, T, D)` → `(B, T, H, D)`로 축 교환 후 `contiguous().view()` 적용, 테스트 재검증 필요 |
+| 증상 (오류 메시지)                                             | 최소 입력                                                | 실제 tensor 상태·실패한 불변조건                                            | 원인                                    | 수정 후 검증                                                                               |
+| ------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------- |
+| `TypeError`                                             | `merges[best_pair] = new_id`                         | 리스트에 Tuple을 인덱스로 전달                                              | 리스트와 딕셔너리의 접근 방식 혼동                   | `append()` 사용으로 수정                                                                    |
+| `AssertionError` — `test_merges_match_hand_calculation` | 병합 규칙 3개를 저장하는 경우                                    | 테스트가 요구하는 Pair 목록과 저장된 자료구조 불일치                                  | Pair와 새로운 Token ID를 함께 저장             | Pair만 순서대로 저장하도록 수정                                                                   |
+| `ValueError: max() iterable argument is empty`          | 빈 `counts`                                           | 병합할 Pair가 존재하지 않음                                                | 빈 딕셔너리에 `max()` 호출                    | 병합 후보가 없을 경우 종료 조건 추가                                                                 |
+| 병합 횟수 불일치 (기대 3회, 실제 7회)                                | 최대 빈도 1                                              | 빈도가 1인 Pair까지 병합됨                                                | 최대 빈도에 대한 종료 조건 누락                    | 최대 빈도 2 미만이면 중단하도록 수정                                                                 |
+| `KeyError: b'aaab'`                                     | `token_to_id[b"aaab"]`                               | 새로운 Token의 역방향 Vocabulary 매핑을 조회할 수 없음                           | `token_to_id` 갱신 누락 또는 불일치            | 양방향 Vocabulary 매핑 확인 및 갱신                                                             |
+| Tensor 덮어쓰기                                             | 반복문에서 Tensor 대입                                      | 이전 학습 샘플이 유지되지 않음                                                | 리스트에 추가하지 않고 객체를 대체함                  | `append()`로 수정, 코드 검토                                                                 |
+| `test_mask_off_sees_future` 실패                          | `causal_mask=False`                                  | Mask가 비활성화되어도 미래 Token을 참조하지 못함                                  | `else`에서 `self.mask`를 전달함             | `None` 전달로 수정, 개별 테스트 재실행 결과 확인 필요                                                    |
+| `test_changing_future_does_not_change_past` 실패          | Head 2개 이상, 미래 Token 변경                              | 출력 Shape는 정상이지만 서로 다른 Token의 Context Vector가 섞여 과거 출력의 불변조건을 위반함 | Head 결합 전 `transpose(1, 2)` 누락        | `(B, H, T, D)` → `(B, T, H, D)`로 축 교환 후 `contiguous().view()` 적용, 개별 테스트 재실행 결과 확인 필요 |
+| GPTModel 입력 Shape 처리 오류                                 | `seq_len = in_idx.shape`                             | seq_len에 정수가 아닌 전체 Shape가 할당됨                                    | Batch Size와 Sequence Length를 분리하지 않음  | `batch_size, seq_len = in_idx.shape`로 수정, Day 7 Selfcheck 통과                          |
+| `IndexError` — Context 범위 선택                            | 입력 길이 4, context_size=32                             | `idx[:, -32]`가 존재하지 않는 단일 위치를 참조                                 | Context 범위를 선택해야 하는데 단일 인덱싱 사용        | `idx[:, -context_size:]`로 수정, Day 7 Selfcheck 통과                                      |
+| Classification Head 입력 차원 설정 오류                         | `in_features=["emb_dim"]`                            | Linear의 입력 차원으로 정수가 아닌 리스트 전달                                    | Embedding Dimension 설정값을 가져오는 방식 혼동   | `model.out_head.in_features` 사용으로 수정, Day 8 Selfcheck 통과                              |
+| 모든 Token이 Padding인 경우의 인덱스 문제                           | `[0, 0, 0, 0]`, pad_id=0                             | 유효 Token 개수에서 1을 빼면 -1이 되어 첫 번째 위치 선택 조건을 충족하지 못함                | 유효 Token이 없는 경우에 대한 별도 처리 필요          | `clamp(min=0)` 적용, `test_all_pad_sample_uses_first_position` 통과                       |
+| `NameError: name 'run_pytest' is not defined`           | Notebook에서 `run_pytest('tests/test_finetune.py')` 실행 | 현재 Kernel에서 run_pytest 이름을 참조할 수 없음                              | 보조 함수 정의 또는 Import가 현재 실행 상태에 존재하지 않음 | 정확한 함수 정의 위치 및 실행 환경 문제 해결 여부 미확인                                                     |
+
 ---
 
 ## 6. 참고와 AI 사용
 
-AI 사용 자체는 감점 사유가 아닙니다. 사용 사실과 검증 과정을 기록합니다.
-
 | 출처 (교재 / HINTS.md 단계 / 동료 / AI) | 질문·참고 내용 | 먼저 시도한 것 | 직접 검증한 방법 |
 |---|---|---|---|
-|AI-ChatGPT|처음에는 레이블이 없는 데이터로 학습한다는 것이 정답 없이 학습한다는 의미라고 생각했다. 그런데 정답 없이 어떻게 Loss를 계산하고 역전파를 수행할 수 있을까?|교재 참고|AI 대답: 정답을 먼저 구성하고, 다음 토큰을 정확하게 예측하기 위해 학습하는 과정에서 문맥을 파악하는 능력이 형성|
-| TypeError | `merges[best_pair] = new_id` | 리스트 자료구조에 맞는 접근 | 튜플을 리스트의 인덱스로 사용 | `append()` 사용 |
-| AssertionError | `test_merges_match_hand_calculation` | Pair만 순서대로 저장 | 새로운 Token ID까지 함께 저장 | `merges.append(best_pair)`로 변경 |
-| ValueError: max() iterable argument is empty | 빈 `counts` | 병합 가능한 Pair가 존재해야 함 | 빈 딕셔너리에 `max()` 호출 | `max()` 호출 전 빈 값 검사 |
-| 병합 횟수 불일치 (기대 3회, 실제 7회) | 최대 빈도 1 | 빈도 2 미만이면 중단 | 종료 조건 누락 | 빈도 검사 조건 추가 |
-| KeyError: b'aaab' | `token_to_id[b"aaab"]` | 양방향 Vocabulary 매핑 유지 | 역방향 매핑 누락 또는 오류 | `token_to_id` 갱신 필요 |
-| AI-ChatGPT | Sliding Window의 순회 종료 조건 | 반복 횟수와 stride를 기준으로 접근 | 예시 Token 시퀀스로 Input·Target 범위 확인 |
-| AI-ChatGPT | Embedding의 차원과 ndim | 전체 Token 개수를 기준으로 Shape 계산 | (B, T, C) 구조와 벡터 개수를 손으로 계산 |
-| AI-ChatGPT | Positional Embedding의 필요성 | 배열의 인덱스만으로 위치를 구분할 수 있다고 생각함 | Day 4 Attention 연산에서 검증 예정 |
+| 교재 / AI-ChatGPT | **개념 학습:** 자기지도학습, Embedding, Attention, Transformer, Loss, Fine-tuning의 동작 원리 | 교재를 읽고 이해한 내용을 스스로 설명한 뒤 이해하지 못하거나 잘못 이해한 부분에 대해 질문 | 작은 입력값을 이용한 손계산, 행렬곱 및 Tensor Shape 비교 |
+| AI-ChatGPT | **코드 구현:** BPE 자료구조, Sliding Window, Tensor 연산, Head 분리·결합, 마지막 유효 Token 추출 | TODO 요구사항을 분석하고 직접 구현을 시도한 뒤 막힌 부분에 대한 단계별 힌트 요청 | 제안받은 연산의 역할을 이해한 후 코드에 적용하고 단위 테스트 실행 |
+| AI-ChatGPT | **디버깅:** BPE 병합 오류, Tensor 덮어쓰기, Causal Mask 처리, Head 결합 오류, IndexError | 오류 메시지와 실패한 테스트를 확인하고 원인 파악 시도 | 오류 발생 조건과 Tensor의 대응 관계를 확인하고 코드 수정 및 테스트 수행 |
+| 과제 명세 / AI-ChatGPT | **구현 검증:** Tensor Shape, Causality, Gradient 전달, Freeze 범위, All-pad 예외 처리 | 구현 결과가 충족해야 하는 조건과 예상 출력값 확인 | 손계산 결과와 단위 테스트 비교, Day별 Selfcheck 및 Trace 확인 |
+| AI-ChatGPT | **기술 선택 및 심화 학습:** Head-only와 선택적 Fine-tuning의 차이, LoRA·DoRA·TurboQuant 적용 필요성 | 현재 모델의 구조와 학습 범위를 기준으로 기술 도입 목적에 대해 고민 | 구현 복잡도와 이론적 연산·메모리 비용 비교. 실제 성능 비교 실험은 미수행 |
+
+### AI 활용 방식
+
+- **개념 학습:** 스스로 이해한 내용을 설명하고 질의응답을 통해 잘못 이해한 개념을 교정했다.
+- **코드 구현:** 전체 구현 코드를 요청하기보다 직접 구현을 시도하고 막힌 부분에 대한 단계별 힌트를 활용했다.
+- **디버깅 및 검증:** 오류의 원인을 파악하고 손계산, Tensor Shape 확인, 단위 테스트를 통해 수정한 내용을 검증하고자 했다.
+- **기술 선택:** 기술의 도입 자체를 목적으로 삼기보다 현재 모델에서 해결해야 할 문제와 실제 적용 필요성을 고민했다.
 
 ---
 
 ## 7. 회고
 
-- 이해한 개념:
-- 남은 질문:
-- 다시 구현할 때 확인할 것:
+### 이해한 개념
+
+처음에는 LLM이 어떻게 문맥을 이해하고 학습하는지 추상적으로만 알고 있었다. 직접 구현하면서 자연어가 수치화되고, Token 간의 관계를 통해 문맥 표현이 생성되며, 예측 결과와 정답의 차이를 바탕으로 가중치가 업데이트되는 전체 흐름을 이해할 수 있었다. 
+특히 Tensor의 Shape가 일치한다고 해서 올바른 연산이 이루어진 것은 아니었다. 각 차원이 무엇을 의미하고, 데이터가 어떻게 대응되며, 해당 연산이 왜 필요한지 이해하는 것이 단순히 코드를 구현하는 것보다 중요하다는 것을 배웠다.
+
+### 구현 과정에서 어려웠던 부분
+
+개념을 이해하는 것과 이를 직접 코드로 구현하는 것은 달랐다.
+
+특히 `last_token_logits()`의 경우 마지막 유효 Token을 사용해야 하는 이유는 이해했지만 실제 코드에서 어디부터 접근해야 하는지 막막했다.
+
+처음에는 필요한 PyTorch 함수와 문법부터 생각했다. 그러나 유효 Token을 찾고, 개수를 세고, 인덱스를 계산하고, 해당 위치의 값을 추출하는 순서로 문제를 나누어 생각하니 구현 과정을 연결할 수 있었다.
+
+앞으로는 코드의 문법부터 고민하기보다 필요한 입력과 출력, 중간 연산, 유지해야 하는 불변조건을 먼저 생각하는 것이 중요하다고 느꼈다.
+
+### 기술 선택에 대한 고민
+
+감성 분류 구현 과정에서 최소 한 개의 Transformer Block을 반드시 Unfreeze해야 하는지에 대한 의문이 생겼다.
+
+처음에는 감성 분류에 특화된 학습을 수행하기 위해 마지막 Block을 반드시 학습해야 한다고 생각했다.
+
+하지만 Backbone이 생성하는 문맥 표현과 Classification Head가 해당 표현을 분류하는 역할을 구분하면서 모든 Transformer Block을 학습해야 하는 것은 아니라는 것을 이해했다.
+
+Head-only 방식으로도 충분한 분류 성능을 확보할 수 있다면 굳이 학습 범위를 확대할 필요가 없다.
+
+이러한 고민을 바탕으로 LoRA, DoRA, TurboQuant를 프로젝트의 차별화 기술로 적용하는 방향도 고려했다.
+
+그런데 기술을 도입하기 전에 먼저 생각해야 할 문제가 있었다.
+
+현재 모델에서 실제로 학습 시간이 오래 걸렸는가? 메모리 사용량이 문제가 되었는가? 마지막 Transformer Block을 학습하는 것이 정말 필요한가?
+
+현재까지는 이에 대한 충분한 실험 결과가 없다.
+
+최신 기술을 구현한다는 것 자체가 프로젝트의 개선으로 이어지는 것은 아니다. 먼저 기존 모델의 성능과 학습 비용을 측정하고 문제가 되는 지점을 확인한 뒤, 이를 해결할 수 있는 기술을 선택하는 것이 더 적절하다고 판단했다.
