@@ -96,7 +96,11 @@ def plot_accuracy_vs_params(groups, path, scale):
         mode = rs[0]["mode"]
         ax.errorbar(x, m * 100, yerr=(s or 0) * 100, fmt="o", capsize=3,
                     color=COLORS[mode], mfc="white" if rs[0].get("random_init") else COLORS[mode])
-        ax.annotate(name, (x, m * 100), textcoords="offset points", xytext=(5, 5), fontsize=8)
+        # LoRA·DoRA는 같은 위치 근처에 찍히므로 LoRA 라벨은 왼쪽, 나머지는 오른쪽에 표시
+        left = mode == "lora"
+        dy = -12 if mode == "head_only" else 4   # head_only는 LoRA 라벨과 겹치지 않도록 아래에
+        ax.annotate(name, (x, m * 100), textcoords="offset points",
+                    xytext=(-7 if left else 7, dy), ha="right" if left else "left", fontsize=8)
     ax.set_xscale("log")
     ax.set_xlabel("Trainable parameters (% of classification model, log)")
     ax.set_ylabel("Validation accuracy (%)")
@@ -110,20 +114,21 @@ def plot_cost(groups, path, scale):
     colors = [COLORS[groups[n][0]["mode"]] for n in names]
     step = [mean_std([r["mean_step_time_s"] for r in groups[n]]) for n in names]
     mem = [mean_std([r["peak_memory_bytes"] for r in groups[n]]) for n in names]
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
+    has_mem = any(m for m, _ in mem)
+    # CPU 실행에는 allocator peak가 없다. 메모리는 memory_profile.py 결과(memory_breakdown.png)로 따로 그린다.
+    fig, axes = plt.subplots(1, 2 if has_mem else 1, figsize=(11 if has_mem else 6.5, 4.5),
+                             squeeze=False)
+    axes = axes[0]
     axes[0].bar(names, [(m or 0) * 1000 for m, _ in step],
                 yerr=[(s or 0) * 1000 for _, s in step], color=colors, capsize=3)
     axes[0].set_ylabel("Mean step time (ms)")
-    if any(m for m, _ in mem):
+    if has_mem:
         axes[1].bar(names, [(m or 0) / 2**20 for m, _ in mem], color=colors)
         axes[1].set_ylabel("Peak memory (MB)")
-    else:
-        axes[1].text(0.5, 0.5, "Peak memory not measured (CPU)", ha="center",
-                     transform=axes[1].transAxes)
     for ax in axes:
         ax.tick_params(axis="x", rotation=45, labelsize=8)
         ax.grid(axis="y", alpha=0.3)
-    fig.suptitle(f"[{scale}] Training cost")
+    fig.suptitle(f"[{scale}] Training step time (CPU, mean of 3 seeds)" if not has_mem else f"[{scale}] Training cost")
     fig.tight_layout(); fig.savefig(path, dpi=150); plt.close(fig)
 
 
@@ -205,6 +210,7 @@ def main(argv=None):
     p.add_argument("--scale", nargs="+", default=["light"])
     p.add_argument("--results", default=str(ROOT / "experiments" / "results"))
     p.add_argument("--out", default=str(ROOT / "experiments" / "results" / "figures"))
+    p.add_argument("--main-rank", type=int, default=4, help="본 비교 그래프에 사용할 LoRA·DoRA rank")
     args = p.parse_args(argv)
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
 
@@ -217,9 +223,14 @@ def main(argv=None):
         table = summary_table(groups)
         (out / f"summary_{scale}.md").write_text(table + "\n", encoding="utf-8")
         print(f"\n[{scale}] {len(results)}개 실행\n{table}")
-        plot_accuracy_vs_params(groups, out / f"accuracy_vs_params_{scale}.png", scale)
-        plot_cost(groups, out / f"cost_{scale}.png", scale)
-        plot_loss_curves(groups, out / f"loss_curve_{scale}.png", scale)
+        # 본 비교 그래프는 기본 설정(rank 기본값, lr 5e-4, 사전 학습 checkpoint)만 그린다.
+        # rank sweep 등 추가 실험은 표(summary)와 rank_sweep 그래프에만 포함한다.
+        main_groups = {n: rs for n, rs in groups.items()
+                       if rs[0].get("rank") in (None, args.main_rank) and rs[0]["lr"] == 5e-4
+                       and not rs[0].get("random_init") and not rs[0].get("detach_norm")}
+        plot_accuracy_vs_params(main_groups, out / f"accuracy_vs_params_{scale}.png", scale)
+        plot_cost(main_groups, out / f"cost_{scale}.png", scale)
+        plot_loss_curves(main_groups, out / f"loss_curve_{scale}.png", scale)
         plot_rank_sweep(results, out / f"rank_sweep_{scale}.png", scale)
         print(f"그래프 저장: {out}")
     plot_memory(Path(args.results) / "memory", out, ["light", "basic"])

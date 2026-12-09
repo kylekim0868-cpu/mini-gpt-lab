@@ -815,7 +815,7 @@ python -B tools/selfcheck.py --all
 | dora-last | 35.1 ± 0.6 | 26.4 | 148.7 ± 2.0 | 111.5 |
 
 - 학습 시간은 3 epoch(750 step)의 step 시간 합이다. 평가, 데이터 준비, Checkpoint 로드 시간은 포함하지 않는다.
-- full 대비 lora-all은 Light 8.7%, Basic 7.1% 짧았다. dora-all은 Light 0%, Basic 1.3% 짧았다.
+- full 대비 lora-all은 Light 8.8%, Basic 7.1% 짧았다. dora-all은 Light 0%, Basic 1.3% 짧았다.
 - lora-all은 학습 parameter가 수십 배 많은 day8보다 느렸다.
 - Basic full seed 123 실행 중 같은 CPU에서 그래프 생성 작업이 함께 실행됐다. Basic full의 표준편차(9.1ms)가 다른 설정보다 큰 것은 이 영향일 수 있다.
 
@@ -835,7 +835,7 @@ python -B tools/selfcheck.py --all
 
 - Activation 등: ACTIVATION, TEMPORARY, INPUT, AUTOGRAD_DETAIL, 분류되지 않은 메모리의 합이다. DoRA는 프로파일러가 Activation을 분류하지 못해 대부분이 미분류로 잡혔으므로 합쳐서 표기했다.
 - Gradient는 peak 시점의 값이다. peak가 역전파 초반에 나타나 Gradient가 아직 모두 할당되지 않은 시점일 수 있다.
-- full 대비 peak 메모리 감소율: lora-all 24.0%(Light) / 20.9%(Basic), dora-all 22.8% / 20.0%, day8 47.3% / 71.3%.
+- full 대비 peak 메모리 감소율: lora-all 24.0%(Light) / 20.9%(Basic), dora-all 22.9% / 20.0%, day8 47.3% / 71.3%.
 - Basic full의 Optimizer State(18.15MB)는 학습 parameter 2,378,498 × 8 byte와 일치한다. peak의 약 91%는 가중치·Optimizer State·Gradient 외의 메모리(Activation 등)였다.
 
 #### 학습 파라미터 저장 크기 (`trainable_state_dict`)

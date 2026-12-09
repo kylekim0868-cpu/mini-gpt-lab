@@ -243,7 +243,8 @@ Attention의 `W_query`, `W_value` Linear를 Adapter로 바꿔 끼우는 방식�
 
 ## 06. 실험 결과 — 파라미터 감소가 실제 효율성으로 이어졌을까?
 
-> 모든 수치는 Seed 3개의 평균 ± 표준편차다. 원본 기록은 [`experiments/results/`](experiments/results/)에 있다.
+> 정확도와 학습 시간은 Seed 3개의 평균 ± 표준편차다. Peak Memory는 학습 방식별 1회 측정값이다.
+> 원본 기록은 [`experiments/results/`](experiments/results/)에 있다.
 
 ### Experiment 1. 학습 파라미터 및 분류 성능
 
@@ -297,11 +298,11 @@ Attention의 `W_query`, `W_value` Linear를 Adapter로 바꿔 끼우는 방식�
 
 | Full 대비 (Light / Basic) | 학습 파라미터 | Step 시간 | Peak Memory |
 |---|---:|---:|---:|
-| LoRA | −99.1% / −99.5% | −8.7% / −7.1% | −24.0% / −20.9% |
-| DoRA | −99.0% / −99.4% | ±0% / −1.3% | −22.8% / −20.0% |
-| Partial Fine-tuning | −62.7% / −81.3% | −28.7% / −26.9% | −47.3% / −71.3% |
+| LoRA | −99.1% / −99.5% | −8.8% / −7.1% | −24.0% / −20.9% |
+| DoRA | −99.0% / −99.4% | ±0% / −1.3% | −22.9% / −20.0% |
+| Partial Fine-tuning | −62.7% / −81.3% | −28.6% / −26.9% | −47.3% / −71.3% |
 
-- 학습 파라미터는 99% 이상 줄었지만, 학습 시간은 7~9%, 메모리는 21~24%만 줄었다.
+- LoRA는 학습 파라미터를 99% 이상 줄였지만, 학습 시간은 7~9%, 메모리는 21~24%만 줄었다. DoRA는 학습 시간이 거의 줄지 않았다.
 - Partial Fine-tuning은 파라미터 감소율이 더 낮은데도 시간과 메모리를 더 많이 줄였다.
 
 ### Experiment 3. Rank에 따른 성능 변화
@@ -319,7 +320,7 @@ Attention의 `W_query`, `W_value` Linear를 Adapter로 바꿔 끼우는 방식�
 
 > Accuracy는 검증 800개 기준. 비교: Partial 61.67%, Full 63.96%
 
-- Rank를 8배 늘려도 정확도는 57~58.5% 사이에 머물렀고, Full Fine-tuning과의 차이는 줄지 않았다.
+- Rank를 8배 늘려도 정확도는 56.7~58.6% 사이에 머물렀고, Full Fine-tuning과의 차이는 줄지 않았다.
 
 ### Result Analysis
 
@@ -327,8 +328,8 @@ Attention의 `W_query`, `W_value` Linear를 Adapter로 바꿔 끼우는 방식�
 
 | 분석 관점 | 확인한 내용 |
 |---|---|
-| 모델 규모 | Full Fine-tuning에서 학습 파라미터에 비례하는 메모리(Gradient + Optimizer State)는 Basic 기준 약 19MB로 전체 peak(318MB)의 6%였다. PEFT가 줄일 수 있는 부분 자체가 작다. |
-| 연산 비용 | 메모리의 대부분(Basic Full 기준 약 85%)은 역전파를 위해 저장하는 Activation이었다. Adapter를 모든 Block에 넣으면 역전파가 첫 Block까지 내려가야 해서 Activation과 연산이 거의 줄지 않는다. DoRA는 매 step 전체 가중치를 다시 정규화하기 때문에 Full Fine-tuning과 학습 시간이 같았다. |
+| 모델 규모 | Full Fine-tuning에서 학습 파라미터에 비례하는 메모리(Gradient + Optimizer State)는 Basic의 peak 시점 기준 약 19MB로 전체 peak(318MB)의 6%였다. PEFT가 줄일 수 있는 부분 자체가 작다. |
+| 연산 비용 | 메모리의 대부분(Basic Full 기준 약 85%)은 역전파를 위해 저장하는 Activation이었다. Adapter를 모든 Block에 넣으면 역전파가 첫 Block까지 내려가야 해서 Activation이 크게 줄지 않는다 (Basic 270MB → 222MB). DoRA는 매 step 전체 가중치를 다시 만들고 정규화하는 연산이 추가되어, 학습 시간이 Full Fine-tuning과 거의 같았다. |
 | 표현 능력 | Rank 1~8 사이에서 정확도가 거의 변하지 않았다. 성능 차이의 원인이 Rank(저차원)보다는 적용 범위(Query · Value만 변경) 또는 학습률에 있을 가능성이 있다. 이 부분은 추가 실험으로 확인하지 않았다. |
 
 **한계**
@@ -362,7 +363,7 @@ Attention의 `W_query`, `W_value` Linear를 Adapter로 바꿔 끼우는 방식�
 | 학습 효율성 | 실제 시간과 메모리 비용이 감소하는가? | 파라미터 −99%에도 시간 −7~9%, 메모리 −21~24% |
 
 PEFT가 이점을 보이는 상황은 따로 있다. 모델이 너무 커서 가중치 사본과 Optimizer State를
-메모리에 둘 수 없을 때, 그리고 작업마다 작은 Adapter(이번 실험에서 22KB, Full은 2MB)만
+메모리에 둘 수 없을 때, 그리고 작업마다 작은 Adapter(Light 기준 22KB, Full은 2MB)만
 저장하고 교체해야 할 때다.
 
 ---
