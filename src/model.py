@@ -133,7 +133,17 @@ class GPTModel(nn.Module):
         - 위치 인덱스는 0..T-1입니다. 입력과 같은 device에 만들어야 GPU에서 오류가 나지 않습니다.
         - logits는 softmax 전 점수입니다. loss는 train.py의 calc_loss_batch에서 계산합니다.
         """
-        raise NotImplementedError("GPTModel.forward를 구현하세요.")
+        batch_size, seq_len = in_idx.shape
+        tok_embeds = self.tok_emb(in_idx)
+        pos_embeds = self.pos_emb(torch.arange(seq_len, device=in_idx.device))
+        x = tok_embeds + pos_embeds # 크기 [batch_size, num_tokens, emb_size]
+        x = self.drop_emb(x)
+        x = self.trf_blocks(x)
+        x = self.final_norm(x)
+        logits = self.out_head(x)
+
+        return logits
+
 
 
 def generate_text_simple(model, idx, max_new_tokens, context_size):
@@ -152,4 +162,25 @@ def generate_text_simple(model, idx, max_new_tokens, context_size):
     생성 중에는 gradient가 필요 없으므로 torch.no_grad()로 감쌉니다.
     temperature/top-k를 붙인 확장판은 train.py의 generate()로 제공됩니다.
     """
-    raise NotImplementedError("generate_text_simple을 구현하세요.")
+
+    for _ in range(max_new_tokens):
+        # 지원하는 문맥 크기만큼 자름
+        idx_cond = idx[:, -context_size:]
+
+        # 예측 생성
+        with torch.no_grad():
+            logits = model(idx_cond)
+
+        # (batch, n_token, vocab_size) -> (batch, vocab_size)
+        logits = logits[:, -1, :]
+
+        # 확률 얻기 위해 소프트맥스 적용
+        probas = torch.softmax(logits, dim=-1)
+
+        # 가장 높은 확률 값을 가진 항목의 인덱스를 얻음(그리디)
+        idx_next = torch.argmax(probas, dim=-1, keepdim=True)
+
+        # 선택한 인덱스를 현재 시퀀스에 추가함
+        idx = torch.cat((idx, idx_next), dim=1)
+
+    return idx
