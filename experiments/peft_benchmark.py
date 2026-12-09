@@ -78,7 +78,7 @@ class MemoryTracker:
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         self.method = {"cuda": "torch.cuda.max_memory_allocated",
-                       "mps": "torch.mps.current_allocated_memory (step 샘플링 근사)"}.get(
+                       "mps": "torch.mps.current_allocated_memory (forward·backward 직후 샘플링 근사)"}.get(
                            device.type, "미측정 (CPU)")
 
     def sample(self):
@@ -126,8 +126,9 @@ def train_classifier_tracked(model, train_loader, val_loader, optimizer, device,
             t0 = time.perf_counter()
             optimizer.zero_grad()
             loss = calc_loss_batch(input_batch, target_batch, model, device, pad_token_id)
+            memory.sample()   # forward 직후: activation이 남아 있는 시점
             loss.backward()
-            memory.sample()
+            memory.sample()   # backward 직후: gradient가 생긴 시점
             optimizer.step()
             synchronize(device)
             history["step_time"].append(time.perf_counter() - t0)
