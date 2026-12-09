@@ -193,14 +193,13 @@ $$
 
 > DoRA는 출력 뉴런마다 Magnitude를 1개씩(128개) 더 학습한다.
 
-
 ---
 
 ## 05. 실험 설계
 
 | 항목 | 설정 |
 |---|---|
-| 모델 | Light (2 Layers) · Basic (4 Layers), 같은 사전 학습 Checkpoint |
+| 모델 | Light (2 Layers) · Basic (4 Layers), 모델별 사전 학습 Checkpoint 동일하게 사용 |
 | 데이터 | NSMC 학습 4,000 · 검증 800 · 테스트 800 |
 | 학습 | AdamW · lr 5e-4 · weight decay 0.1 · batch 16 · 3 epoch |
 | Adapter | 모든 Block의 Attention Query · Value, Rank 4, α = 8 |
@@ -308,9 +307,9 @@ Basic
 
 **파라미터 효율성 = 학습 효율성? → 이 모델에서는 아니었다.**
 
-> **줄어든 건 6%, 남은 건 85%**
-> PEFT가 줄일 수 있는 Gradient + Optimizer State는 Full 메모리의 6%(19MB)뿐이었다.
-> 85%를 차지하는 Activation은 Adapter가 모든 Block에 있어 거의 그대로 남았다 (270 → 222MB).
+> **예상과 달리, 메모리의 주인은 파라미터가 아니라 Activation이었다**
+> 학습 파라미터에 비례하는 Gradient + Optimizer State는 Full 메모리의 6%(19MB)뿐이었다.
+> 85%를 차지하는 Activation은 Adapter가 모든 Block에 있어 역전파가 끝까지 내려가므로 18%만 줄었다 (270 → 222MB).
 
 ---
 
@@ -328,7 +327,7 @@ Basic
 |---|---:|---:|---:|
 | Partial (Day 8) | −2~4%p | **−27~29%** | **−47~71%** |
 | LoRA | −5~6%p | −7~9% | −21~24% |
-| DoRA | −6%p | −0~1% | −20~23% |
+| DoRA | −6%p | 0~−1% | −20~23% |
 
 모델이 작아 Full Fine-tuning의 비용도 충분히 감당할 수 있었고,
 비용을 줄이고 싶다면 Adapter보다 학습 범위를 좁히는 쪽이 효과적이었다.
