@@ -431,16 +431,17 @@ python tools/selfcheck.py --day 8
 
 - 전체 Fine-tuning 테스트: 통과
 - Day 8 Selfcheck: 통과
-- 전체 테스트 개수와 소요 시간: 미확인
+- 2026-12-09 Colab에서 모델·분류 테스트를 함께 실행: `tests/test_model.py tests/test_finetune.py` → **32 passed in 4.55s**. 이 수치를 저장소 전체 테스트 결과와 구분한다.
 
 개별 함수의 구현이 과제에서 요구하는 조건을 충족하는 것과 실제 데이터에서 모델이 충분한 감성 분류 성능을 달성하는 것은 별개의 검증 대상이다.
 
 ### 전체 검증 결과
 
-- 전체 테스트 결과 (`python tools/selfcheck.py --all`): 미확인
-- 초기 loss와 `ln(vocab_size)` 비교: 실제 초기 Loss 미측정
+- 2026-12-09 로컬 CPU에서 `python -B tools/selfcheck.py --all` 실행: **84 passed in 14.16s**, 프로세스 종료 코드 0.
+- Selfcheck의 Smoke Shape Trace도 `(2, 8) → (2, 8, 300)`, 파라미터 140,160개를 확인했다. 함께 출력되는 개념 질문은 자동 채점하지 않으므로 질문에 대한 자기 설명까지 통과했다는 뜻은 아니다.
+- 초기 loss와 `ln(vocab_size)` 비교: Smoke 모델에서 **5.846**, `ln(300) ≈ 5.704`, Logits Shape `(4, 16, 300)`을 확인했다. 이는 아래 사전 학습 표의 첫 Loss 기록과 별도 검사다.
 - causal mask 확인 (mask 적용 전·후 attention matrix, 미래 token 변경 실험): 손계산 및 Day 7 Trace를 통해 미래 Token의 참조 제한 확인
-- tiny-batch overfit: 초기 loss \_\_\_\_ -> 최종 loss \_\_\_\_ (\_\_\_\_ step), 실제 측정값 확인 필요
+- tiny-batch overfit: 고정된 임의 입력·정답 batch `(2, 8)`을 AdamW `lr=3e-3`으로 **200 step** 학습하여 Loss **5.718 → 0.0030**을 확인했다.
 
 | 규모    | vocab_size | 균등 확률 가정 시 초기 Loss |
 | ----- | ---------: | -----------------: |
@@ -448,7 +449,7 @@ python tools/selfcheck.py --day 8
 | Light |      1,000 |  ln(1,000) ≈ 6.908 |
 | Basic |      3,000 |  ln(3,000) ≈ 8.006 |
 
-위 수치는 이론적인 비교 기준이며 실제 모델에서 측정한 초기 Loss가 아니다.
+위 표의 `ln(vocab_size)`는 이론적인 비교 기준이다. Smoke의 실제 초기 측정값 5.846과 비교했으며 Light·Basic의 별도 무학습 초기 Loss 검사는 기록하지 않았다.
 
 Tiny-batch overfit은 작은 데이터에서 Loss가 감소하는지 확인하여 학습 파이프라인과 Gradient 전달을 검증하는 과정이다. 해당 결과만으로 모델의 일반화 성능을 판단할 수는 없다.
 
@@ -456,38 +457,133 @@ Tiny-batch overfit은 작은 데이터에서 Loss가 감소하는지 확인하�
 
 ## 4. 규모별 실행
 
-완료하지 못한 규모는 중단한 위치, 실행 환경, 확인한 결과를 기록합니다.
+### 4.1 실행 환경과 기록 범위
 
-| 규모    | vocab | context | parameter 수 | step | 실행 범위                      | train loss 변화 | validation loss 변화 |
-| ----- | ----: | ------: | ----------: | ---: | -------------------------- | ------------- | ------------------ |
-| Smoke |   300 |      32 |     140,160 |  미확인 | Day 7 Trace 및 단위·통합 테스트 확인 | 미측정           | 미측정                |
-| Light |  1000 |      64 |         미확인 |  미확인 | 실행 결과 확인 필요                | 미측정           | 미측정                |
-| Basic |  3000 |     128 |         미확인 |  미확인 | 실행 결과 확인 필요                | 미측정           | 미측정                |
+2026-12-09까지 실행한 Smoke·Light·Basic 결과를 기록했다. 사전 학습과 Light 분류는 Apple Silicon Mac의 로컬 CPU에서, Basic 분류는 VS Code에 연결한 Colab Tesla T4 GPU에서 수행했다. Basic 사전 학습 결과를 Colab으로 옮겨 사용했으며 BPE나 사전 학습을 다시 실행하지 않았다.
 
-- 실행 환경 (로컬 CPU / Colab GPU 등): 실제 학습 환경 기록 필요
-- loss curve: (이미지 첨부 예정)
-- 완료한 가장 큰 규모의 생성 예시 (prompt, 생성 방식, 결과): 실제 생성 결과 기록 필요
-- 감성 분류 실행 조건 (backbone, 데이터 수, max_length, epoch): 실제 실행 설정 기록 필요
-- 감성 분류 loss, 관찰 정확도, 예측 예시: 실제 측정 후 기록
+- 로컬 Python 환경: `mnist-nn`, Python 3.12.16, PyTorch 2.15.0.
+- Basic 분류 환경: Python 3.13.16, PyTorch 2.11.0+cu130, CUDA 13.0, Tesla T4.
+- Basic 분류에 사용한 구현: `ym/dev`, commit `62dff225969ff93a61c290a96308e877b9d1a7f3`.
+- 근거: 노트북 실행 출력, 저장된 loss 그림, Colab의 `basic_sentiment_metrics.json`. 그림에서 읽은 근삿값과 실행 로그의 수치를 구분했다.
 
-### 감성 분류 실행 결과
+### 4.2 사전 학습 조건과 Loss
 
-| 측정 항목               | Smoke | Light | Basic |
-| ------------------- | ----- | ----- | ----- |
-| 사전 학습 Checkpoint    | 미확인   | 미확인   | 미확인   |
-| 학습 데이터 수            | 미확인   | 미확인   | 미확인   |
-| Batch Size          | 미확인   | 미확인   | 미확인   |
-| max_length          | 미확인   | 미확인   | 미확인   |
-| Epoch               | 미확인   | 미확인   | 미확인   |
-| Learning Rate       | 미확인   | 미확인   | 미확인   |
-| Train Loss          | 미측정   | 미측정   | 미측정   |
-| Validation Loss     | 미측정   | 미측정   | 미측정   |
-| Train Accuracy      | 미측정   | 미측정   | 미측정   |
-| Validation Accuracy | 미측정   | 미측정   | 미측정   |
-| Test Accuracy       | 미측정   | 미측정   | 미측정   |
-| 학습 시간               | 미측정   | 미측정   | 미측정   |
+| 규모 | vocab | context | emb_dim / head / block | 전체 parameter 수 | batch | epoch | step/epoch → 총 업데이트 | Train Loss: 첫 기록 → 마지막 기록 | Validation Loss: 첫 기록 → 마지막 기록 |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | --- | --- | --- |
+| Smoke | 300 | 32 | 64 / 4 / 2 | 140,160 | 4 | 1 | 67 → 67 | 약 5.7 → 약 4.6 (그림) | 약 5.8 → 약 4.4 (그림) |
+| Light | 1,000 | 64 | 128 / 4 / 2 | 660,224 | 8 | 5 | 160 → 800 | 7.058 → 5.440 | 7.064 → 5.633 |
+| Basic | 3,000 | 128 | 192 / 6 / 4 | 2,954,112 | 16 | 2 | 392 → 784 | 약 8.2 → 약 6.8 (그림) | 약 8.2 → 약 6.8 (그림) |
 
-### 결과를 판단하는 기준
+- Smoke는 학습 270개·검증 55개, Light는 학습 1,282개·검증 128개, Basic은 학습 6,281개·검증 557개의 next-token 샘플로 구성됐다. 여기서 샘플은 고정 길이 Token 묶음이며 리뷰 수와 다르다.
+- 학습 텍스트 범위는 Smoke 처음 5,000자, Light 처음 100,000자, Basic 설정상 최대 1,500,000자다. 실제 전체 학습 corpus가 1,378,687자이므로 Basic은 그 전체를 사용했다.
+- Optimizer는 AdamW, weight decay는 0.1, gradient clip은 1.0이다. Learning rate는 Smoke `1e-3`, Light·Basic `3e-4`다. Light·Basic은 seed 42를 사용했다.
+- Loss는 매 업데이트마다 전체 데이터로 계산한 값이 아니다. Smoke는 20 step마다 3 batch, Light는 100 step마다 5 batch, Basic은 200 step마다 10 batch를 평가했다. Light의 위 수치는 step 0과 700의 로그다. Basic 그림의 마지막 기록은 step 600이며 총 784회 업데이트의 최종 모델 평가값과 구분한다.
+- Step 0의 Loss도 첫 optimizer 업데이트 후 평가한 값이다. 3장의 별도 초기 Loss 검사와 구분한다. Vocabulary와 Token 분할이 다르므로 서로 다른 규모의 next-token Loss 절댓값만으로 성능 순위를 매기지 않는다.
+
+**소요 시간**
+
+- Light: encode 11.6초, 노트북이 출력한 학습 루프 시간 약 45초, 셀 전체 약 56.6초.
+- Basic: BPE 학습 1,427초(23분 47초), encode 405초(6분 45초). 두 값은 별도 단계의 시간이며 모델 학습 시간까지 합친 값이 아니다. Basic 사전 학습 자체의 정확한 소요 시간은 별도로 보존하지 못했다.
+- Basic vocabulary는 저장한 `nsmc_bpe_vocab_basic.json`을 재사용하므로 이후 분류 실행에서 BPE를 다시 학습하지 않았다.
+
+**저장된 Loss Curve**
+
+![Smoke 사전 학습 Loss](assets/loss_smoke.png)
+
+![Light 사전 학습 Loss](assets/loss_light.png)
+
+![Basic 사전 학습 Loss](assets/loss_basic.png)
+
+원본 그림을 보존했다. 노트북은 기록 지점 수에 맞춰 `torch.linspace(0, num_epochs, len(tl))`로 Epochs 축을 만들기 때문에 그림의 Epochs 좌표는 실제 평가 step의 epoch 위치와 정확히 일치하지 않는다. 위 업데이트 수·평가 주기와 함께 해석한다.
+
+### 4.3 문장 생성 관찰
+
+| 모델 | Checkpoint | Prompt | 생성 조건 |
+| --- | --- | --- | --- |
+| Light | `data/light_ckpt.pth` | `이 영화는` | Greedy, 새 Token 40개, context 64 |
+| Basic | `data/basic_ckpt.pth` | `이 영화는` | Greedy (`temperature=0.0`), 새 Token 40개, context 128 |
+
+Light 실행 출력의 앞부분:
+
+```text
+이 영화는건가 있는 이영화가 있는 이야기이 없는건는건는건는건가 있는건가 있는건가
+```
+
+Basic은 저장된 사전 학습 Checkpoint를 별도의 GPTModel에 불러와 추론만 수행했다. 분류용으로 교체한 Head로 문장을 생성하지 않았다. 전체 생성 출력은 다음과 같다.
+
+```text
+이 영화는 잘한 느낌을 보고 그려운거운거운가...이 아니라, 이것은 이지.
+정말 재미있다. 그려한건, 이것이면 이것은거
+```
+
+Light에서는 같은 표현이 반복됐고, Basic에서도 일부 읽을 수 있는 구절은 생겼지만 비문과 반복이 남았다. 이 한 Prompt의 예시만으로 전반적인 생성 품질 향상을 확정하지 않는다. Smoke에서 나온 `�`는 생성된 byte Token 조합이 유효한 UTF-8이 아닐 때 decode가 대체 문자를 사용하는 현상이다. 같은 tokenizer로 `이 영화는 재미있다`를 encode/decode한 왕복 검사에서는 원문이 복원됐다.
+
+### 4.4 감성 분류 조건과 전체 검증 800개 비교
+
+| 측정 항목 | Smoke | Light | Basic |
+| --- | --- | --- | --- |
+| 사전 학습 Checkpoint | `smoke_ckpt.pth` | `light_ckpt.pth` | `basic_ckpt.pth` |
+| 실행 환경 | 로컬 CPU | 로컬 CPU | Colab Tesla T4 |
+| 학습 / 검증 리뷰 수 | 2,000 / 500 | 4,000 / 800 | 4,000 / 800 |
+| 학습 / 검증 batch size | 16 / 64 | 16 / 64 | 16 / 64 |
+| max_length | 32 | 64 | 128 |
+| epoch / learning rate | 2 / `5e-4` | 3 / `5e-4` | 3 / `5e-4` |
+| 분류 모델 전체 parameter 수 | 121,090 | 532,482 | 2,378,498 |
+| 학습 대상 parameter 수 | 50,050 | 198,402 | 445,058 |
+| 첫 → 마지막 기록 Train Loss | 기록 미보존 | 0.754 → 0.499 | 0.688 → 0.532 |
+| 첫 → 마지막 기록 Validation Loss | 기록 미보존 | 0.795 → 0.691 | 0.747 → 0.694 |
+| 학습 중 마지막 출력 Train Accuracy | 52.50% (epoch 위치 미확인) | 76.25% | 78.75% |
+| 학습 중 마지막 출력 Validation Accuracy | 49.69% (epoch 위치 미확인) | 58.75% | 62.50% |
+| 학습 4,000개 전체 Accuracy | 미측정 | 미측정 | 77.675% (3,107/4,000) |
+| **검증 800개 전체 Accuracy** | 미측정 | **59.75% (478/800)** | **62.50% (500/800)** |
+| Test Accuracy | 미측정 | 미측정 | 미측정 |
+| 분류 셀 전체 소요 시간 | 약 9.8초 | 기록 미보존 | 약 114.6초 |
+
+Light·Basic은 같은 학습 파일 처음 4,000개와 같은 검증 파일 처음 800개를 사용했다. AdamW, weight decay 0.1, 학습 3 epoch, seed 42, 마지막 TransformerBlock·final_norm·분류 Head 학습 조건을 맞췄다. 현재 `prepare_for_classification()` 내부에는 Head 초기화 시 `torch.manual_seed(123)` 호출도 있다. Tokenizer, 모델 구조, max_length, 사전 학습 데이터량·epoch와 실행 환경은 서로 다르므로 모델 크기만의 효과를 분리한 실험은 아니다.
+
+**평가 범위 구분**
+
+- `train_classifier_simple(..., eval_freq=50, eval_iter=5)`의 Loss는 50 step마다 일부 batch를 평가한 평균이다. Light·Basic의 마지막 Loss 기록은 step 700이며 마지막 업데이트는 step 749다.
+- 학습 중 epoch 끝의 Accuracy는 train 5 batch(80개), validation 5 batch(320개)만 평가한다. Train은 shuffle되어 epoch별 평가 리뷰가 달라질 수 있다.
+- 최종 비교값은 `calc_accuracy_loader(..., num_batches=None)`로 검증 800개 전부를 평가한 값이다. Light의 58.75%와 59.75% 차이는 추가 학습이 아니라 평가 대상이 320개에서 800개로 달라진 결과다.
+- 800은 일반적인 평가 표준이 아니라 이번 Light·Basic 실험에서 선택한 검증 subset의 크기다. NSMC 검증 파일 전체나 Test Dataset의 정확도는 아니다.
+- Basic의 114.6초는 토크나이저·Checkpoint 로드, 리뷰 토큰 변환, 분류 학습과 전체 train·validation 평가를 포함한다. 저장 완료 출력까지의 시간도 반올림하면 114.6초였다. 순수 GPU 학습 시간으로 해석하지 않는다.
+
+**Epoch별 관찰 Accuracy (train 80개 / validation 320개)**
+
+| Epoch | Light Train | Light Validation | Basic Train | Basic Validation |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 68.75% | 54.69% | 53.75% | 57.81% |
+| 2 | 72.50% | 55.62% | 68.75% | 59.69% |
+| 3 | 76.25% | 58.75% | 78.75% | 62.50% |
+
+**결과 해석**
+
+- Basic은 동일한 검증 800개에서 Light보다 22개 더 맞혀 2.75%p 높았다. 단일 seed와 한 subset의 관찰 결과이며 반복 실험에 따른 변동은 측정하지 않았다.
+- Basic의 전체 Train Accuracy 77.675%와 Validation Accuracy 62.50%에는 15.175%p 차이가 있다. 학습 데이터에 대한 적응이 검증 데이터에 그대로 이어지지는 않는다. 다만 epoch별 Validation Accuracy도 상승했으므로 이 결과만으로 학습이 진행될수록 과적합이 악화됐다고 단정하지 않는다.
+- 단위 테스트 통과는 구현의 Shape·Mask·Gradient·Padding 처리 검증이다. 62.50%라는 분류 성능이나 충분한 생성 품질을 보장하는 테스트는 아니다.
+
+### 4.5 Basic 분류 예측 예시와 저장 결과
+
+검증 subset의 처음 5개를 별도 재학습 없이 추론했다.
+
+| 리뷰 | 정답 | Basic 예측 | 일치 |
+| --- | --- | --- | --- |
+| 개재미없다. 감독의 연출력의 한계 | 부정 | 부정 | O |
+| 이제서야 보게된 대 명작 연출미가 정말 훌륭하다!!!!!!!! | 긍정 | 긍정 | O |
+| 소주미라클을 만들어라 | 부정 | 부정 | O |
+| 귀여운 캐릭터들도 많이 나와서 보러 가야 겠어요.. | 긍정 | 부정 | X |
+| 블랙 코미디가 싫어요. | 부정 | 긍정 | X |
+
+예시 5개에서는 3개를 맞혔지만 전체 검증 정확도는 800개로 계산했다. 틀린 두 문장은 긍정 표현이나 부정 표현이 있어도 분류에 실패할 수 있음을 보여 준다. 구체적인 실패 원인은 이 예시만으로 확정하지 않았다.
+
+- 사전 학습 모델: `data/basic_ckpt.pth` (로컬과 Colab에 존재).
+- 분류 모델: Colab의 `data/basic_sentiment_ckpt.pth` (9,800,989 bytes).
+- 측정 기록: Colab의 `data/basic_sentiment_metrics.json` (1,150 bytes).
+- 사전 학습 Checkpoint와 분류 Checkpoint는 Output Head가 다르므로 서로 바꿔 불러오지 않는다. 분류 Checkpoint는 2-class Head로 준비한 모델에 `model_state_dict`를 적용해야 한다.
+- Colab의 위 두 분류 파일은 서버 임시 파일이며 저장소에 commit하거나 로컬 백업한 상태는 아니다. 본 보고서에는 확인한 수치와 예시를 보존했다.
+
+### 4.6 결과를 판단하는 기준
 
 - Train Loss가 감소하는지 확인하여 모델이 학습 데이터에 적응하고 있는지 판단한다.
 - Validation Loss와 Accuracy를 함께 확인하여 학습 데이터에 대한 적응이 미학습 데이터에서도 성능 향상으로 이어지는지 확인한다.
@@ -514,7 +610,12 @@ Tiny-batch overfit은 작은 데이터에서 Loss가 감소하는지 확인하�
 | `IndexError` — Context 범위 선택                            | 입력 길이 4, context_size=32                             | `idx[:, -32]`가 존재하지 않는 단일 위치를 참조                                 | Context 범위를 선택해야 하는데 단일 인덱싱 사용        | `idx[:, -context_size:]`로 수정, Day 7 Selfcheck 통과                                      |
 | Classification Head 입력 차원 설정 오류                         | `in_features=["emb_dim"]`                            | Linear의 입력 차원으로 정수가 아닌 리스트 전달                                    | Embedding Dimension 설정값을 가져오는 방식 혼동   | `model.out_head.in_features` 사용으로 수정, Day 8 Selfcheck 통과                              |
 | 모든 Token이 Padding인 경우의 인덱스 문제                           | `[0, 0, 0, 0]`, pad_id=0                             | 유효 Token 개수에서 1을 빼면 -1이 되어 첫 번째 위치 선택 조건을 충족하지 못함                | 유효 Token이 없는 경우에 대한 별도 처리 필요          | `clamp(min=0)` 적용, `test_all_pad_sample_uses_first_position` 통과                       |
-| `NameError: name 'run_pytest' is not defined`           | Notebook에서 `run_pytest('tests/test_finetune.py')` 실행 | 현재 Kernel에서 run_pytest 이름을 참조할 수 없음                              | 보조 함수 정의 또는 Import가 현재 실행 상태에 존재하지 않음 | 정확한 함수 정의 위치 및 실행 환경 문제 해결 여부 미확인                                                     |
+| `NameError: name 'run_pytest' is not defined`           | Notebook에서 `run_pytest('tests/test_finetune.py')` 실행 | 현재 Kernel에서 run_pytest 이름을 참조할 수 없음                              | 보조 함수 정의 또는 Import가 현재 실행 상태에 존재하지 않음 | `# 단계별 테스트와 selfcheck 실행 helper` 셀을 먼저 실행한 뒤 분류 테스트 통과 확인                                                     |
+| `NameError: selfcheck` 또는 `corpus` | Kernel 재시작 후 해당 이름을 사용하는 셀 실행 | 메모리에 함수·데이터가 없음 | 정의 셀 실행 누락 | helper 셀·데이터 준비 셀을 먼저 실행. 저장된 Basic 결과 재사용 시 사전 학습 재실행은 불필요 |
+| MPS에서 Kernel 종료 | Smoke `GPTModel(...).to(DEVICE)`와 Shape 검사 | Python traceback 없이 native SIGABRT, MPS linear/strided array 경로 | MPS native 연산에서 충돌한 기록 확인 | CPU에서 동일한 Shape 검사 정상 종료. 원인이 되는 PyTorch 내부 결함의 상세 조건은 미확정 |
+| 컴퓨터 메모리 부족 및 강제 종료 | 로컬 Basic 감성 분류 실행 시도 | 사용자가 메모리 부족 알림과 컴퓨터 멈춤 보고 | 정확한 메모리 사용 내역 미보존. 큰 Attention Tensor의 반복 출력이 부담을 늘렸을 가능성 | Colab T4로 이전. 현재 세션에서 `attention_practice.print`만 비활성화하고 3 epoch 및 검증 800개 평가 완료. 소스 파일의 계산은 변경하지 않음 |
+| Colab에서 `data/...` 파일 없음 | `Path('data/basic_ckpt.pth').exists()` 등 | 필요한 네 파일 모두 `False` | 로컬 VS Code 파일과 Colab 파일시스템은 별개 | 모델·vocabulary·감성 train/val 파일을 업로드해 `/content/mini-gpt-lab/data`에 배치. 네 파일 `True` 확인 |
+| Colab의 `NotImplementedError: FeedForward.__init__...` | `GPTModel(BASIC_CONFIG)` | `self.layers` 정의 대신 예외 발생 | Colab이 구현 전 `main` 브랜치 소스를 사용 | `git fetch origin` 후 `git switch ym/dev`, 관련 모듈을 의존 순서대로 reload. 모델·분류 테스트 32개 통과 후 Basic 검증 62.50% 확인 |
 
 ---
 
@@ -527,6 +628,7 @@ Tiny-batch overfit은 작은 데이터에서 Loss가 감소하는지 확인하�
 | AI-ChatGPT | **디버깅:** BPE 병합 오류, Tensor 덮어쓰기, Causal Mask 처리, Head 결합 오류, IndexError | 오류 메시지와 실패한 테스트를 확인하고 원인 파악 시도 | 오류 발생 조건과 Tensor의 대응 관계를 확인하고 코드 수정 및 테스트 수행 |
 | 과제 명세 / AI-ChatGPT | **구현 검증:** Tensor Shape, Causality, Gradient 전달, Freeze 범위, All-pad 예외 처리 | 구현 결과가 충족해야 하는 조건과 예상 출력값 확인 | 손계산 결과와 단위 테스트 비교, Day별 Selfcheck 및 Trace 확인 |
 | AI-ChatGPT | **기술 선택 및 심화 학습:** Head-only와 선택적 Fine-tuning의 차이, LoRA·DoRA·TurboQuant 적용 필요성 | 현재 모델의 구조와 학습 범위를 기준으로 기술 도입 목적에 대해 고민 | 구현 복잡도와 이론적 연산·메모리 비용 비교. 실제 성능 비교 실험은 미수행 |
+| AI-Codex | **실행·결과 정리:** 커널 상태, CPU 전환, Colab 파일·브랜치 확인, Basic 감성 분류 실행과 REPORT 기록 | 로컬에서 Smoke·Light·Basic 사전 학습과 검증을 실행하고 오류·결과를 공유 | Colab 모델·분류 테스트 32개 통과, Basic 4,000개 학습·800개 전체 검증, 생성·예측 예시 추론, 로컬 전체 테스트 84개 통과. 새 브랜치에서 확인된 수치와 한계를 기록 |
 
 ### AI 활용 방식
 
