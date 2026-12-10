@@ -675,3 +675,203 @@ Head-only 방식으로도 충분한 분류 성능을 확보할 수 있다면 굳
 현재까지는 이에 대한 충분한 실험 결과가 없다.
 
 최신 기술을 구현한다는 것 자체가 프로젝트의 개선으로 이어지는 것은 아니다. 먼저 기존 모델의 성능과 학습 비용을 측정하고 문제가 되는 지점을 확인한 뒤, 이를 해결할 수 있는 기술을 선택하는 것이 더 적절하다고 판단했다.
+
+---
+
+## 8. Full Fine-tuning · LoRA · DoRA 비교 검증
+
+7장의 "기술 선택에 대한 고민"에서 남긴 질문을 실험으로 확인한 기록이다. 1~7장의 기존 기록과 수치는 수정하지 않았고, 4.4의 Day 8 조건을 기준으로 삼았다.
+
+### 8.1 비교 대상과 검증 질문
+
+| 학습 방식 | 학습 대상 (모든 방식에서 분류 Head와 final_norm 학습) | 검증 질문 |
+| --- | --- | --- |
+| `head_only` | Head + final_norm | 사전 학습한 문맥 표현만으로 분류가 가능한가? |
+| `day8` (Partial) | + 마지막 TransformerBlock 전체 | 4.4의 기존 방식. 비교 기준 |
+| `full` | 모델 전체 (Embedding 포함) | 전체 가중치를 학습하면 얼마나 좋아지는가? |
+| `lora` (`all` / `last`) | + `W_query`, `W_value`의 A, B | 적은 파라미터로 성능을 유지할 수 있는가? |
+| `dora` (`all` / `last`) | + `W_query`, `W_value`의 A, B, m | 크기와 방향을 분리하면 LoRA보다 나아지는가? |
+
+`all`은 모든 Block, `last`는 마지막 Block에만 Adapter를 적용한다. 별도 표기가 없으면 Rank 4, α = 8 (α / r = 2)이다.
+
+### 8.2 구현 요약
+
+`attention.py`, `model.py`, `finetune.py`는 수정하지 않았다. `MultiHeadAttention`의 `W_query`, `W_value` 속성을 Adapter로 교체해 적용한다.
+
+| 파일 | 구현 내용 |
+| --- | --- |
+| `src/adapters/lora.py` | `LoRALinear`: 기존 Linear 동결, A `(r, in)` kaiming 초기화, B `(out, r)` 0 초기화, 출력 `base(x) + (α/r)·x Aᵀ Bᵀ` |
+| `src/adapters/dora.py` | `DoRALinear`: m을 기존 가중치의 행별 L2 norm으로 초기화, `m · (W + (α/r)BA) / ‖W + (α/r)BA‖` (행 기준), `detach_norm` 옵션 |
+| `src/adapters/inject.py` | `inject_adapters`, `prepare_model(mode, blocks, rank, alpha, head_seed)`, `count_trainable`, `trainable_state_dict` |
+| `experiments/peft_benchmark.py` | 4.4 조건으로 학습·평가하고 실행마다 json 기록 |
+| `experiments/memory_profile.py` | PyTorch 메모리 프로파일러로 학습 step의 peak 메모리를 범주별로 측정 |
+| `experiments/plot_results.py` | 결과 집계 표와 그래프 생성 |
+
+`prepare_model`의 처리 순서는 전체 동결 → Head 교체(`torch.manual_seed(head_seed)` 후 생성) → final_norm 해제 → mode별 해제 또는 Adapter 주입이다. Adapter를 동결보다 먼저 주입하면 A, B, m도 동결되므로 순서를 테스트로 고정했다.
+
+B를 0으로, DoRA의 m을 기존 행 norm으로 초기화하므로 주입 직후의 출력은 기존 모델과 같다.
+
+### 8.3 테스트 검증 결과
+
+| 테스트 파일 | 테스트 수 | 검증 내용 | 결과 |
+| --- | ---: | --- | --- |
+| `tests/test_adapters.py` `TestAdapterLinear` | 14 | LoRA·DoRA 각각: 초기 출력 일치(bias 유무), 기존 가중치 동결, 학습 파라미터 수, A·B shape과 B=0 초기화, gradient가 Adapter에만 전달, forward와 `effective_weight` 일치 | PASS |
+| `tests/test_adapters.py` `TestLoRAScaling` | 1 | 출력 = `base(x) + (α/r)·x Aᵀ Bᵀ` | PASS |
+| `tests/test_adapters.py` `TestInject` | 12 | GPTModel 전체 주입 후 logits 일치, `all`/`last` 주입 범위, 중복 주입 오류, 동결 후 주입으로 학습 대상 확인, Adapter만으로 loss 감소 | PASS |
+| `tests/test_adapters.py` `TestPrepareModelModes` | 6 | `mode="day8"`과 기존 `prepare_for_classification`의 학습 대상·출력 일치, head_only·full 학습 범위, 모든 mode에서 Head 초기값 동일, 잘못된 입력 오류, `trainable_state_dict` 크기 | PASS |
+| `tests/test_dora.py` | 6 | m이 행별 L2 norm으로 초기화, B가 바뀌어도 적용 가중치의 행 norm = m, m을 바꾸면 방향 유지·크기만 변화, m gradient, `detach_norm`의 forward 동일·gradient 차이 | PASS |
+| `tests/test_peft_benchmark.py` | 1 | benchmark 학습 루프가 `train_classifier_simple`과 같은 loss·가중치를 만드는지 (RNG 소비 순서 포함) | PASS |
+
+실행 결과 (2026-12-09, 로컬 CPU):
+
+```text
+pytest tests/test_adapters.py tests/test_dora.py tests/test_peft_benchmark.py -q
+40 passed in 2.97s
+
+pytest tests/ -q
+124 passed in 3.29s
+
+python -B tools/selfcheck.py --all
+=> 124 passed in 3.50s
+```
+
+- 기존 Day 2~8 테스트 84개는 PEFT 코드를 추가한 뒤에도 모두 통과했다 (84 + 40 = 124).
+- 테스트는 Adapter 구현의 초기화·동결·gradient·주입 범위를 검증한다. 분류 성능을 보장하지는 않는다.
+
+### 8.4 실험 조건
+
+| 항목 | 값 |
+| --- | --- |
+| 사전 학습 Checkpoint | `data/light_ckpt.pth`, `data/basic_ckpt.pth` (4.2의 Checkpoint) |
+| 데이터 | `nsmc_sentiment_train.jsonl` 처음 4,000개 / `val` 처음 800개 / `test` 처음 800개 |
+| max_length | 각 모델의 context_length (Light 64, Basic 128) |
+| 학습 | AdamW, lr `5e-4`, weight decay 0.1, batch 16(평가 64), 3 epoch, `drop_last=True` |
+| 중간 평가 | `eval_freq=50`, `eval_iter=5` (4.4와 동일) |
+| 최종 평가 | train 4,000 / val 800 / test 800 전체 (`num_batches=None`) |
+| Seed | 123, 124, 125 (Head 초기화 seed). 결과는 평균 ± 표준편차 |
+| 실행 환경 | 로컬 CPU (macOS 14.8.9, torch 2.15.0, float32) |
+| 시간 측정 | `zero_grad`~`optimizer.step` 구간만 측정, 처음 5 step 제외 평균. 평가 시간 제외 |
+
+**seed를 123부터 사용한 이유**
+
+4.4의 노트북은 `set_seed(42)`를 호출한 뒤 `prepare_for_classification` 안에서 `torch.manual_seed(123)`을 다시 호출한다. Head 초기화와 이후 DataLoader shuffle을 실제로 결정한 seed는 123이다. 따라서 seed 123의 `day8` 실행이 4.4 기록의 재현 실험이 된다.
+
+### 8.5 Day 8 재현 확인
+
+| 항목 | 4.4 기록 | 이번 실행 (`day8`, seed 123) |
+| --- | --- | --- |
+| Light 검증 800개 Accuracy | 59.75% (478/800), 로컬 CPU | **59.75% (478/800)**, 로컬 CPU |
+| Light epoch별 관찰 Accuracy (train / val) | 68.75/54.69, 72.50/55.62, 76.25/58.75 | 동일 |
+| Light 첫 → 마지막 기록 Loss (train / val) | 0.754 → 0.499 / 0.795 → 0.691 | 동일 |
+| Basic 검증 800개 Accuracy | 62.50% (500/800), Colab T4 GPU | 61.00% (488/800), 로컬 CPU |
+
+- Light는 같은 장치에서 4.4의 기록과 자릿수까지 같은 결과를 재현했다. 새 benchmark가 4.4와 같은 조건으로 동작한다는 근거로 사용한다.
+- Basic은 실행 장치가 달라(GPU → CPU) 12개 차이가 났다. 부동소수점 연산 순서 차이로 보이지만 원인을 별도로 확인하지는 않았다. 8.6의 Basic 비교는 모두 같은 CPU에서 실행했다.
+
+### 8.6 비교 결과
+
+#### 분류 정확도 (seed 3개 평균 ± 표준편차)
+
+**Light** (분류 모델 532,482 parameters)
+
+| 학습 방식 | 학습 parameter | 비율 | Train Acc (%) | Val Acc (%) | Test Acc (%) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| head_only | 514 | 0.10% | 58.61 ± 1.04 | 56.83 ± 2.01 | 55.83 ± 1.37 |
+| day8 | 198,402 | 37.26% | 77.36 ± 0.19 | 61.67 ± 1.73 | 62.42 ± 1.21 |
+| full | 532,482 | 100% | 81.02 ± 0.46 | **63.96 ± 0.97** | **66.25 ± 1.27** |
+| lora-all | 4,610 | 0.87% | 62.70 ± 0.22 | 58.58 ± 0.81 | 59.42 ± 0.51 |
+| lora-last | 2,562 | 0.48% | 59.74 ± 1.38 | 56.92 ± 1.25 | 56.00 ± 0.13 |
+| dora-all | 5,122 | 0.96% | 62.24 ± 0.47 | 58.17 ± 1.19 | 58.50 ± 0.63 |
+| dora-last | 2,818 | 0.53% | 59.77 ± 1.42 | 56.75 ± 1.32 | 55.71 ± 0.40 |
+
+**Basic** (분류 모델 2,378,498 parameters)
+
+| 학습 방식 | 학습 parameter | 비율 | Train Acc (%) | Val Acc (%) | Test Acc (%) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| head_only | 770 | 0.03% | 58.13 ± 0.79 | 55.96 ± 2.77 | 54.79 ± 2.53 |
+| day8 | 445,058 | 18.71% | 76.38 ± 1.23 | 60.67 ± 0.38 | 62.12 ± 0.70 |
+| full | 2,378,498 | 100% | 86.67 ± 1.79 | **65.00 ± 0.94** | **66.42 ± 0.69** |
+| lora-all | 13,058 | 0.55% | 66.28 ± 0.41 | 59.33 ± 0.26 | 60.58 ± 1.16 |
+| lora-last | 3,842 | 0.16% | 61.22 ± 0.40 | 57.42 ± 0.75 | 57.33 ± 0.44 |
+| dora-all | 14,594 | 0.61% | 66.25 ± 0.52 | 59.04 ± 0.31 | 60.29 ± 1.42 |
+| dora-last | 4,226 | 0.18% | 61.06 ± 0.29 | 57.42 ± 0.36 | 57.38 ± 0.99 |
+
+- 비율은 Adapter를 제외한 분류 모델 전체 parameter 수(= full의 학습 parameter 수) 대비 값이다.
+- 두 규모 모두 정확도는 full > day8 > lora-all ≈ dora-all > lora-last ≈ dora-last ≈ head_only 순이었다.
+- full과 lora-all의 검증 정확도 차이는 Light 5.38%p, Basic 5.67%p로 seed 간 표준편차(1%p 내외)보다 컸다.
+- dora와 lora의 차이(Light 0.41%p, Basic 0.29%p)는 표준편차 범위 안이었다.
+- Train Accuracy도 lora-all(62.70%, 66.28%)이 full(81.02%, 86.67%)보다 크게 낮았다. LoRA의 낮은 검증 정확도는 학습 데이터에 대한 적합 자체가 부족한 상태에서 나타났다. 원인이 Rank, 적용 대상(Q·V), 학습률 중 무엇인지는 이 실험만으로 구분하지 않는다.
+
+#### 학습 시간 (step 평균, seed 3개)
+
+| 학습 방식 | Light Step (ms) | Light 학습 시간 (s) | Basic Step (ms) | Basic 학습 시간 (s) |
+| --- | ---: | ---: | ---: | ---: |
+| head_only | 20.3 ± 0.2 | 15.2 | 110.1 ± 2.4 | 82.6 |
+| day8 | 30.3 ± 0.8 | 22.8 | 136.9 ± 1.2 | 102.7 |
+| full | 42.5 ± 1.7 | 31.9 | 187.2 ± 9.1 | 140.4 |
+| lora-all | 38.8 ± 2.0 | 29.1 | 173.9 ± 1.6 | 130.4 |
+| lora-last | 29.6 ± 0.9 | 22.2 | 140.8 ± 1.6 | 105.6 |
+| dora-all | 42.5 ± 2.3 | 31.9 | 184.7 ± 2.6 | 138.6 |
+| dora-last | 35.1 ± 0.6 | 26.4 | 148.7 ± 2.0 | 111.5 |
+
+- 학습 시간은 3 epoch(750 step)의 step 시간 합이다. 평가, 데이터 준비, Checkpoint 로드 시간은 포함하지 않는다.
+- full 대비 lora-all은 Light 8.8%, Basic 7.1% 짧았다. dora-all은 Light 0%, Basic 1.3% 짧았다.
+- lora-all은 학습 parameter가 수십 배 많은 day8보다 느렸다.
+- Basic full seed 123 실행 중 같은 CPU에서 그래프 생성 작업이 함께 실행됐다. Basic full의 표준편차(9.1ms)가 다른 설정보다 큰 것은 이 영향일 수 있다.
+
+#### Peak Memory (학습 step, batch 16)
+
+`experiments/memory_profile.py`로 별도 측정했다. AdamW state가 생긴 뒤를 포함하도록 3 step을 실행하고, 전체 할당량이 가장 큰 시점의 메모리를 범주별로 나눴다.
+
+| 학습 방식 | Light Peak (MB) | Basic Peak (MB) | Basic 가중치 | Basic Optimizer State | Basic Gradient | Basic Activation 등 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| head_only | 12.61 | 49.95 | 9.07 | 0.01 | 0.00 | 40.87 |
+| day8 | 26.84 | 91.32 | 9.07 | 3.40 | 0.57 | 78.28 |
+| full | 50.91 | 317.68 | 9.07 | 18.15 | 0.57 | 289.89 |
+| lora-all | 38.71 | 251.36 | 9.12 | 0.10 | 0.00 | 242.14 |
+| lora-last | 22.64 | 79.97 | 9.08 | 0.03 | 0.00 | 70.86 |
+| dora-all | 39.28 | 254.22 | 9.13 | 0.11 | 0.00 | 244.98 |
+| dora-last | 22.86 | 80.47 | 9.09 | 0.03 | 0.00 | 71.35 |
+
+- Activation 등: ACTIVATION, TEMPORARY, INPUT, AUTOGRAD_DETAIL, 분류되지 않은 메모리의 합이다. DoRA는 프로파일러가 Activation을 분류하지 못해 대부분이 미분류로 잡혔으므로 합쳐서 표기했다.
+- Gradient는 peak 시점의 값이다. peak가 역전파 초반에 나타나 Gradient가 아직 모두 할당되지 않은 시점일 수 있다.
+- full 대비 peak 메모리 감소율: lora-all 24.0%(Light) / 20.9%(Basic), dora-all 22.9% / 20.0%, day8 47.3% / 71.3%.
+- Basic full의 Optimizer State(18.15MB)는 학습 parameter 2,378,498 × 8 byte와 일치한다. peak의 약 91%는 가중치·Optimizer State·Gradient 외의 메모리(Activation 등)였다.
+
+#### 학습 파라미터 저장 크기 (`trainable_state_dict`)
+
+| 학습 방식 | Light | Basic |
+| --- | ---: | ---: |
+| full | 2,089.3 KB | 9,308.0 KB |
+| day8 | 780.3 KB | 1,743.8 KB |
+| lora-all | 21.9 KB | 57.1 KB |
+| dora-all | 25.0 KB | 65.2 KB |
+
+학습한 parameter만 저장하면 lora-all은 full의 약 1/95(Light), 1/163(Basic) 크기다. 측정한 지표 중 LoRA·DoRA가 full보다 크게 앞선 항목은 저장 크기였다.
+
+### 8.7 추가 검증: Rank
+
+Light, 모든 Block의 Q·V 적용, α / r = 2 고정, seed 3개.
+
+| Rank | LoRA 학습 parameter | LoRA Val Acc (%) | DoRA 학습 parameter | DoRA Val Acc (%) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,538 | 57.17 ± 0.95 | 2,050 | 57.08 ± 0.88 |
+| 2 | 2,562 | 56.88 ± 0.82 | 3,074 | 56.71 ± 0.71 |
+| 4 | 4,610 | 58.58 ± 0.81 | 5,122 | 58.17 ± 1.19 |
+| 8 | 8,706 | 58.38 ± 1.35 | 9,218 | 58.25 ± 1.54 |
+
+- Rank 1~8 사이의 검증 정확도는 56.7~58.6%였고, full(63.96%)과의 차이는 줄지 않았다.
+- Rank 1·2, 8 실행은 같은 CPU에서 다른 측정 작업과 동시에 실행된 구간이 있어 step 시간은 비교에 사용하지 않는다. 정확도만 사용한다.
+
+### 8.8 측정 범위와 한계
+
+- **학습률**: 모든 방식에 day8 기준 lr `5e-4`를 사용했다. LoRA·DoRA에 더 큰 학습률을 적용하는 실험은 하지 않았다.
+- **적용 대상**: Adapter는 Q·V에만 적용했다. Key, out_proj, FeedForward 적용은 실험하지 않았다.
+- **평가 크기**: 검증·테스트 각 800개의 부분 집합이다. 정확도 60% 근처에서 표준오차는 약 1.7%p다. NSMC 전체 테스트셋 정확도가 아니다.
+- **실행 환경**: 시간과 메모리는 로컬 CPU 기준이다. GPU에서는 병렬 처리와 메모리 할당 방식이 달라 절대값과 비율이 다를 수 있다.
+- **메모리 측정 방식**: `torch.profiler._memory_profiler`는 PyTorch 비공개 API다. 무작위 입력 batch 16개로 3 step만 측정했다.
+- **Weight decay**: DoRA의 m에도 weight decay 0.1이 적용된다. m을 제외하는 설정은 비교하지 않았다.
+- **MPS 사용 불가**: 이 PC(macOS 14.8.9)에서 torch 2.15.0의 MPS 장치는 Smoke 모델에서도 `-[MPSNDArray arrayViewWithShape:strides:]: unrecognized selector`로 종료됐다. 메모리 부족이 아니라 OS와 PyTorch 버전의 호환 문제로 보이며, 모든 실험을 CPU로 실행했다.
+- **디버그 출력**: `src/attention_practice.py`의 `scaled_dot_product_attention`에 `print(masked)`, `print(attn_weights)`가 남아 있다. benchmark와 메모리 측정 스크립트에서는 소스를 수정하지 않고 실행 중에만 출력을 비활성화했다. 4.4의 노트북 실행 시간에는 이 출력 시간이 포함되어 있다.
+
+결과 원본(json), 집계 표, 그래프는 `experiments/results/`에 있다.

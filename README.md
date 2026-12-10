@@ -1,117 +1,356 @@
-# 과제 - mini GPT LLM 구현
+# Mini GPT
 
-PyTorch 기본 모듈로 작은 GPT 계열 언어 모델을 구현하며 대규모 언어 모델(LLM)의 기본 개념과 동작 원리를 이해하는 교육용 과제입니다.
+### 적은 파라미터가 항상 더 효율적일까?
 
-목표는 자연스러운 문장 생성이나 분류 정확도 경쟁이 아닙니다. 다음 흐름을 코드와 실험으로 연결하고, 각 구성 요소가 왜 필요한지 설명하는 것이 목표입니다.
+**Decoder-only GPT 직접 구현 | LoRA · DoRA | Fine-tuning Trade-off 검증**
 
-```text
-text -> BPE token -> next-token Dataset -> embedding
-     -> causal self-attention -> TransformerBlock x N -> logits -> loss / generation
-     -> out_head 교체 -> 마지막 non-pad 위치 -> 감성 분류
+`Python` `PyTorch` `Transformer` `BPE` `LoRA` `DoRA` `NSMC`
+
+---
+
+## 01. 프로젝트 소개
+
+### LLM은 어떻게 문맥을 이해하고 특정 작업에 특화될까?
+
+Tokenizer부터 사전 학습, 감성 분류 Fine-tuning까지
+Mini GPT의 전체 동작 과정을 직접 구현했다.
+
+```mermaid
+flowchart LR
+    A[Raw Text] --> B[BPE Tokenizer]
+    B --> C[Embedding]
+    C --> D[Transformer]
+    D --> E[Pre-training]
+    E --> F[Fine-tuning]
+    F --> G[감성 분류]
 ```
 
-세부 과제 안내는 함께 배포된 과제 문서 「과제 - GPT LLM 구현」을 먼저 읽으세요.
+### Fine-tuning 과정에서 생긴 의문
 
-## 빠른 시작
+Day 8 과제에서는 사전 학습된 Backbone의 대부분을 Freeze하고,
+마지막 Transformer Block과 Final LayerNorm, Classification Head만 학습하도록 구현했다.
+이 학습 범위는 과제에서 제시한 방식이었다.
 
-```bash
-conda create -n gpt-lab python=3.12 -y
-conda activate gpt-lab
-pip install -r requirements.txt
-python download_data.py
+```mermaid
+flowchart LR
+    A[Embedding] --> B[Block 1]
+    B --> C[Block 2]
+    C --> D[Final Norm]
+    D --> E[Head]
 
-python tools/selfcheck.py --day 1
+    classDef frozen fill:#e5e7eb,stroke:#9ca3af,color:#374151
+    classDef trainable fill:#dcfce7,stroke:#16a34a,color:#166534
+
+    class A,B frozen
+    class C,D,E trainable
 ```
 
-Day 1은 코드 없이 LLM과 GPT의 기본 개념을 공부하는 날입니다. TODO 구현은 Day 2의 BPE부터 시작합니다. 처음에는 전체 테스트가 실패하는 것이 정상입니다. 현재 Day의 TODO를 직접 구현하고 해당 테스트부터 통과시키세요.
+> ⬜ Freeze · 🟩 Trainable (Light 모델, 2 Layers 기준)
 
-모든 명령은 프로젝트 루트(`README.md`가 있는 폴더)에서 실행합니다.
+> 그런데 왜 마지막 Transformer Block만 학습하는 것일까?
+> 전체 가중치를 학습하는 것과 어떤 차이가 있을까?
 
-### Mac
+---
 
-1. [Miniconda](https://docs.conda.io/en/latest/miniconda.html)를 설치합니다. Apple Silicon은 `arm64`, Intel Mac은 `x86_64` 설치 파일을 선택합니다.
-2. 터미널을 새로 열고 위 "빠른 시작" 명령을 순서대로 실행합니다.
+## 02. 문제 인식 및 가설
 
-### Windows
+### 학습 범위에 따라 어떤 차이가 발생할까?
 
-1. [Miniconda](https://docs.conda.io/en/latest/miniconda.html) Windows 설치 파일을 설치합니다.
-2. 시작 메뉴에서 **Anaconda Prompt (miniconda3)** 를 열고 프로젝트 폴더로 이동합니다.
-   ```bat
-   cd C:\path\to\gpt-lab-v2
-   ```
-3. 위 "빠른 시작" 명령을 순서대로 실행합니다. PowerShell에서 `conda activate`가 동작하지 않으면 `conda init powershell` 실행 후 터미널을 다시 엽니다.
+먼저 학습 범위만 바꿔 세 가지 방식을 비교했다.
 
-### Colab
+| | Head-only | **Partial (Day 8)** | Full |
+|---|:---:|:---:|:---:|
+| Embedding | ⬜ | ⬜ | 🟩 |
+| 앞쪽 Block | ⬜ | ⬜ | 🟩 |
+| 마지막 Block | ⬜ | 🟩 | 🟩 |
+| Final Norm · Head | 🟩 | 🟩 | 🟩 |
 
-모델 학습에는 GPU 런타임을 권장합니다. `gpt-lab.ipynb`를 Colab에서 열고 **런타임 -> 런타임 유형 변경**에서 GPU를 선택한 뒤 맨 위 환경설정 셀을 실행하면 저장소 URL과 GitHub token을 묻습니다. 저장소 URL은 `https://github.com/USERNAME/gpt-lab-v2`처럼 입력하고, 공개 저장소라면 token 입력란에서 Enter를 누릅니다.
+**Basic 모델 결과** (4 Layers, 238만 Parameters)
 
-### 데이터
+| 학습 방식 | 학습 파라미터 | 정확도 | Step 시간 | Peak Memory |
+|---|---:|---:|---:|---:|
+| Head-only | 770 | 56.0% | 110 ms | 50 MB |
+| Partial (Day 8) | 44.5만 | 60.7% | 137 ms | 91 MB |
+| Full | 237.8만 | **65.0%** | 187 ms | 318 MB |
 
-`python download_data.py`가 NSMC 원본을 내려받아 다음 파일을 `data/`에 만듭니다. 노트북은 파일이 없으면 자동으로 실행합니다. 생성된 데이터와 checkpoint는 `.gitignore`에 포함되어 있으므로 commit하지 않습니다.
+> **학습 범위가 넓을수록 정확도는 오르지만, 시간과 메모리도 함께 늘어난다.**
+> Full은 Partial보다 정확도가 4.3%p 높지만, 메모리는 3.5배를 쓴다.
 
-| 파일 | 용도 |
-| --- | --- |
-| `data/nsmc_lm_train.txt`, `data/nsmc_lm_val.txt` | next-token 사전 학습 텍스트 |
-| `data/nsmc_sentiment_{train,val,test}.jsonl` | 감성 분류 데이터 |
-| `data/nsmc_bpe_vocab_smoke.json`, `data/nsmc_bpe_vocab_light.json` | 제공 BPE vocabulary |
+<details>
+<summary>Light 모델 결과 (2 Layers, 53만 Parameters)</summary>
 
-## 직접 구현하는 범위
+| 학습 방식 | 학습 파라미터 | 정확도 | Step 시간 | Peak Memory |
+|---|---:|---:|---:|---:|
+| Head-only | 514 | 56.8% | 20 ms | 13 MB |
+| Partial (Day 8) | 19.8만 | 61.7% | 30 ms | 27 MB |
+| Full | 53.2만 | **64.0%** | 43 ms | 51 MB |
 
-| Day | 파일 | 구현 대상 |
-| ---: | --- | --- |
-| 2 | `src/bpe.py` | `get_pair_counts`, `merge_pair`, `BPETokenizer.train`의 병합 루프 |
-| 3 | `src/dataset.py` | `GPTDatasetV1.__init__`의 슬라이딩 윈도 루프 |
-| 4 | `src/attention_practice.py` | `scaled_dot_product_attention` (Day 5에서 재사용) |
-| 5 | `src/attention.py` | `MultiHeadAttention.forward` |
-| 6 | `src/model.py` | `LayerNorm.forward`, `FeedForward.__init__`의 `self.layers`, `TransformerBlock.forward` |
-| 7 | `src/model.py` | `GPTModel.forward`, `generate_text_simple` |
-| 7 | `src/train.py` | `calc_loss_batch` |
-| 8 | `src/finetune.py` | `prepare_for_classification`, `last_token_logits` |
+</details>
 
-이름과 구조는 교재 코드(`GPTDatasetV1`, `MultiHeadAttention`, `GPTModel`, `train_model_simple`, `train_classifier_simple` 등)를 따릅니다. BPE의 특수 token·encode·decode·save·load, `create_dataloader_v1`, 각 모듈의 생성자, GELU, `train_model_simple`·평가·checkpoint·sampling(`src/train.py`), 감성 데이터셋과 `train_classifier_simple`(`src/finetune.py`), 실행 규모별 설정(`src/configs.py`)은 제공됩니다. 제공 코드를 다시 작성할 필요는 없지만 핵심 함수가 어디서 호출되는지는 읽어야 합니다.
+이 비용 증가는 학습 파라미터에 비례하는 Gradient와 Optimizer State 때문이라고 예상했다.
 
-TODO의 docstring에는 입력·출력 shape, 지켜야 할 조건, 자주 하는 실수가 있습니다. 그것만으로 막히면 `HINTS.md`의 힌트를 1단계부터 하나씩 여세요. 몇 단계 힌트를 사용했는지 `REPORT.md`의 "참고와 AI 사용"에 기록합니다.
-
-## Day별 진행
-
-Day는 학습 순서를 구분하는 이름입니다. 현재 Day의 테스트와 개념 질문을 확인했다면 날짜를 기다리지 말고 다음 Day로 진행하세요.
-
-각 Day의 TODO를 작성하기 전에 교재 『밑바닥부터 만들면서 배우는 LLM』의 해당 범위를 먼저 읽습니다. 읽을 범위와 교재와 다른 점은 과제 문서의 각 Day 절에 있습니다.
-
-| Day | 주제 | 먼저 읽을 교재 | 확인 명령 |
-| ---: | --- | --- | --- |
-| 1 | LLM과 GPT 기본 개념 (코드 없음) | 1장 전체(1.1~1.8) | `python tools/selfcheck.py --day 1` |
-| 2 | byte-level BPE | 2.1~2.5 | `python tools/selfcheck.py --day 2` |
-| 3 | Next-token Dataset과 Embedding | 2.6~2.8 | `python tools/selfcheck.py --day 3` |
-| 4 | Single-head Attention | 3.1~3.4, 3.5.1 | `python tools/selfcheck.py --day 4` |
-| 5 | Causal Multi-Head Attention | 3.5.2~3.5.3, 3.6 | `python tools/selfcheck.py --day 5` |
-| 6 | LayerNorm, FeedForward, TransformerBlock | 4.1~4.5 | `python tools/selfcheck.py --day 6` |
-| 7 | GPTModel, loss, greedy generation, Smoke 실행 | 4.6~4.7, 5.1.1~5.1.3, 5.2, 5.4 | `python tools/selfcheck.py --day 7 --trace` |
-| 8 | 감성 분류 head, Light 실행, 여건에 따른 Basic 확장 | 6.1~6.3, 6.5~6.7 | `python tools/selfcheck.py --day 8` |
-
-Day 1의 교재 1장 읽기 안내와 참고 자료(영상, 인터랙티브 시각화, 한국어 자료)는 과제 문서 7.1절에 있습니다. 모든 Day를 마치면 `python tools/selfcheck.py --all`로 전체 테스트를 확인하고 `REPORT.md`를 완성합니다.
-
-실행 규모는 Unit -> Smoke -> Light -> Basic 순서로 넓힙니다. 설정은 `src/configs.py`에 있으며, tokenizer와 모델의 vocabulary 크기가 같은지 `assert_vocab_match`로 확인합니다.
-
-| 규모 | 데이터·설정 | 진행 기준 |
-| --- | --- | --- |
-| Smoke | 5천 자, vocab 300, context 32 | 반드시 실행 |
-| Light | 10만 자, vocab 1000, context 64 | Smoke 통과 후 이어서 실행 |
-| Basic | 사전 학습 텍스트 전체(약 140만 자), vocab 3000, context 128 | 여건이 허락하는 범위까지 실행 |
-
-## AI 활용
-
-AI는 개념 이해, PyTorch API 확인, 자신이 작성한 코드의 오류 메시지 해석에 사용할 수 있습니다. TODO 함수 전체 구현이나 테스트 정답 코드를 생성해 붙여 넣는 용도로 사용하지 않습니다. 받은 설명은 작은 tensor, 테스트, PyTorch 공식 동작 중 하나로 직접 검증하고 `REPORT.md`에 기록합니다.
-
-## 완료 기준
-
-```bash
-python tools/selfcheck.py --all
+```mermaid
+flowchart LR
+    A[학습 파라미터 증가] --> B[Gradient 관리 비용]
+    A --> C[Optimizer State 증가]
+    B --> D[학습 비용 증가]
+    C --> D
 ```
 
-- 직접 구현 대상 TODO 완성과 전체 테스트 통과
-- Smoke 실행 후 Light, 가능한 범위의 Basic 실행과 결과 기록
-- BPE, embedding, causal self-attention, TransformerBlock, next-token loss, autoregressive generation, classification의 역할을 코드 없이 설명
-- `REPORT.md`와 AI·참고 기록 작성
+그렇다면 Block 전체를 학습하지 않고, 기존 가중치는 그대로 둔 채
+가중치의 변화량만 적은 파라미터로 학습할 수 있지 않을까?
 
-자연스러운 생성 결과, 높은 분류 정확도, 하이퍼파라미터 탐색 결과는 완료 기준이 아닙니다.
+### Hypothesis
+
+> 더 적은 파라미터를 학습하면서 Full Fine-tuning과 비슷한
+> 분류 성능을 유지할 수 있다면 더욱 효율적이지 않을까?
+
+| 기술 | 도입 목적 |
+|---|---|
+| **LoRA** | 적은 파라미터로 가중치 변화량만 학습 |
+| **DoRA** | 크기와 방향을 분리해 저차원 학습의 표현 능력 보완 |
+
+---
+
+## 03. LoRA — 기존 가중치를 변경하지 않고 학습한다면?
+
+### Low-Rank Adaptation
+
+기존 가중치는 동결하고, 두 개의 작은 행렬을 통해
+가중치의 변화량만 학습한다.
+
+```mermaid
+flowchart LR
+    X[Input] --> W["기존 W<br/>128 × 128"]
+    X --> A["Matrix A<br/>4 × 128"]
+    A --> B["Matrix B<br/>128 × 4"]
+    B --> S[Scaling]
+    W --> ADD((+))
+    S --> ADD
+    ADD --> Y[Output]
+
+    classDef frozen fill:#e5e7eb,stroke:#9ca3af,color:#374151
+    classDef trainable fill:#dcfce7,stroke:#16a34a,color:#166534
+
+    class W frozen
+    class A,B trainable
+```
+
+$$
+W' = W + \frac{\alpha}{r}BA
+$$
+
+### Query Linear 1개 기준 93.75% 감소
+
+| 기존 Linear | LoRA (Rank 4) |
+|:---:|:---:|
+| 128 × 128 | (4 × 128) + (128 × 4) |
+| **16,384개** | **1,024개** |
+
+---
+
+## 04. DoRA — 가중치의 크기와 방향을 분리한다면?
+
+### Weight-Decomposed Low-Rank Adaptation
+
+LoRA를 활용하여 가중치의 방향을 조절하고,
+별도의 파라미터를 통해 크기를 학습한다.
+
+```mermaid
+flowchart LR
+    W[기존 가중치 W] --> ADD((+))
+    AB[LoRA 변화량 BA] --> ADD
+    ADD --> D[Direction 정규화]
+    D --> M((×))
+    MAG[Magnitude] --> M
+    M --> OUT[최종 가중치]
+
+    classDef frozen fill:#e5e7eb,stroke:#9ca3af,color:#374151
+    classDef direction fill:#dcfce7,stroke:#16a34a,color:#166534
+    classDef magnitude fill:#dbeafe,stroke:#2563eb,color:#1e40af
+
+    class W frozen
+    class AB,D direction
+    class MAG magnitude
+```
+
+$$
+W' = m \cdot
+\frac{W + \frac{\alpha}{r}BA}
+{\left\|W + \frac{\alpha}{r}BA\right\|}
+$$
+
+<!-- Magnitude와 Direction의 차이를 보여주는 벡터 이미지 삽입 -->
+
+### LoRA vs DoRA
+
+| | LoRA | DoRA |
+|---|:---:|:---:|
+| 기존 가중치 | Freeze | Freeze |
+| 방향 조절 | Low-Rank 변화량 | 정규화된 Low-Rank 변화 |
+| Magnitude | - | 별도 학습 |
+| 학습 파라미터 | 1,024개 | 1,152개 |
+
+> DoRA는 출력 뉴런마다 Magnitude를 1개씩(128개) 더 학습한다.
+
+---
+
+## 05. 실험 설계
+
+| 항목 | 설정 |
+|---|---|
+| 모델 | Light (2 Layers) · Basic (4 Layers), 모델별 사전 학습 Checkpoint 동일하게 사용 |
+| 데이터 | NSMC 학습 4,000 · 검증 800 · 테스트 800 |
+| 학습 | AdamW · lr 5e-4 · weight decay 0.1 · batch 16 · 3 epoch |
+| Adapter | 모든 Block의 Attention Query · Value, Rank 4, α = 8 |
+| 환경 | CPU · float32 |
+| 반복 | Seed 3개(123 · 124 · 125) 평균 |
+
+---
+
+## 06. 실험 결과 — 파라미터 감소가 실제 효율성으로 이어졌을까?
+
+### Experiment 1. 학습 파라미터 및 분류 성능
+
+**Basic 모델** (238만 Parameters)
+
+| 학습 방식 | 학습 파라미터 | 정확도 | Full 대비 |
+|---|---:|---:|---:|
+| Full | 2,378,498 (100%) | **65.0%** | — |
+| Partial (Day 8) | 445,058 (18.7%) | 60.7% | −4.3%p |
+| **LoRA** | **13,058 (0.55%)** | 59.3% | **−5.7%p** |
+| **DoRA** | **14,594 (0.61%)** | 59.0% | **−6.0%p** |
+| Head-only | 770 (0.03%) | 56.0% | −9.0%p |
+
+![Accuracy vs Trainable Parameters (Basic)](experiments/results/figures/accuracy_vs_params_basic.png)
+
+> **LoRA는 파라미터를 99% 줄였지만, 정확도는 Full보다 5.7%p 낮았다.**
+
+- 파라미터가 34배 많은 Partial(Day 8)이 LoRA보다 정확했다.
+- DoRA도 LoRA와 같은 수준이었다.
+- Light 모델에서도 결과는 같았다 (LoRA −5.4%p).
+
+<details>
+<summary>Light 모델 결과 · 평균 ± 표준편차 · 테스트 정확도</summary>
+
+![Accuracy vs Trainable Parameters (Light)](experiments/results/figures/accuracy_vs_params_light.png)
+
+| 학습 방식 | 학습 파라미터 | 검증 정확도 | 테스트 정확도 | Full 대비 |
+|---|---:|---:|---:|---:|
+| Full | 532,482 (100%) | **63.96 ± 0.97%** | **66.25 ± 1.27%** | — |
+| Partial (Day 8) | 198,402 (37.3%) | 61.67 ± 1.73% | 62.42 ± 1.21% | −2.3%p |
+| LoRA | 4,610 (0.87%) | 58.58 ± 0.81% | 59.42 ± 0.51% | −5.4%p |
+| DoRA | 5,122 (0.96%) | 58.17 ± 1.19% | 58.50 ± 0.63% | −5.8%p |
+| Head-only | 514 (0.10%) | 56.83 ± 2.01% | 55.83 ± 1.37% | −7.1%p |
+
+Basic
+
+| 학습 방식 | 검증 정확도 | 테스트 정확도 |
+|---|---:|---:|
+| Full | **65.00 ± 0.94%** | **66.42 ± 0.69%** |
+| Partial (Day 8) | 60.67 ± 0.38% | 62.12 ± 0.70% |
+| LoRA | 59.33 ± 0.26% | 60.58 ± 1.16% |
+| DoRA | 59.04 ± 0.31% | 60.29 ± 1.42% |
+| Head-only | 55.96 ± 2.77% | 54.79 ± 2.53% |
+
+</details>
+
+### Experiment 2. 실제 학습 비용
+
+**Basic 모델, Full 대비**
+
+| 학습 방식 | 학습 파라미터 | Step 시간 | Peak Memory |
+|---|---:|---:|---:|
+| Full | 100% | 187 ms | 318 MB |
+| **LoRA** | **−99.5%** | 174 ms (**−7%**) | 251 MB (**−21%**) |
+| **DoRA** | **−99.4%** | 185 ms (**−1%**) | 254 MB (**−20%**) |
+| Partial (Day 8) | −81.3% | 137 ms (−27%) | 91 MB (−71%) |
+| Head-only | −99.97% | 110 ms (−41%) | 50 MB (−84%) |
+
+> **파라미터 −99% → 시간 −7%, 메모리 −21%**
+> 파라미터를 덜 줄인 Partial이 시간과 메모리는 훨씬 많이 줄였다.
+
+![Peak Memory Breakdown](experiments/results/figures/memory_breakdown.png)
+
+<details>
+<summary>Light 모델 결과 · 측정 방식</summary>
+
+| 학습 방식 | Step 시간 | Peak Memory |
+|---|---:|---:|
+| Full | 42.5 ms | 50.9 MB |
+| LoRA | 38.8 ms (−8.8%) | 38.7 MB (−24.0%) |
+| DoRA | 42.5 ms (±0%) | 39.3 MB (−22.9%) |
+| Partial (Day 8) | 30.3 ms (−28.6%) | 26.8 MB (−47.3%) |
+| Head-only | 20.3 ms (−52.3%) | 12.6 MB (−75.2%) |
+
+- Step 시간: forward · backward · optimizer만 측정 (평가 제외), Seed 3개 평균
+- Peak Memory: PyTorch 메모리 프로파일러, batch 16, 학습 방식별 1회 측정
+
+</details>
+
+### Experiment 3. Rank에 따른 성능 변화
+
+**Light 모델**, α / r = 2 고정
+
+| Rank | LoRA | DoRA |
+|---:|---:|---:|
+| 1 | 57.2% | 57.1% |
+| 2 | 56.9% | 56.7% |
+| 4 | 58.6% | 58.2% |
+| 8 | 58.4% | 58.3% |
+
+> 비교: Partial (Day 8) 61.7% · Full 64.0%
+
+> **Rank를 8배 늘려도 정확도는 57~59%에 머물렀다.**
+
+### Result Analysis
+
+**파라미터 효율성 = 학습 효율성? → 이 모델에서는 아니었다.**
+
+> **예상과 달리, 메모리의 주인은 파라미터가 아니라 Activation이었다**
+> 학습 파라미터에 비례하는 Gradient + Optimizer State는 Full 메모리의 6%(19MB)뿐이었다.
+> 85%를 차지하는 Activation은 Adapter가 모든 Block에 있어 역전파가 끝까지 내려가므로 18%만 줄었다 (270 → 222MB).
+
+---
+
+## 07. 결론 — 좋은 기술이 항상 적합한 기술일까?
+
+| Before | After |
+|---|---|
+| 학습 파라미터를 줄이면서 비슷한 성능을 얻는다면 Full Fine-tuning보다 효율적일 것이다. | LoRA · DoRA 모두 파라미터를 99% 줄여도 시간은 0~9%, 메모리는 20~24%만 줄었고, 정확도는 5%p 이상 낮아졌다. |
+
+### 다시, 왜 마지막 Block만 학습했을까?
+
+**Day 8의 Partial Fine-tuning은 비용 대비 균형이 가장 좋은 방식이었다.**
+
+| Full 대비 | 정확도 | 학습 시간 | 메모리 |
+|---|---:|---:|---:|
+| Partial (Day 8) | −2~4%p | **−27~29%** | **−47~71%** |
+| LoRA | −5~6%p | −7~9% | −21~24% |
+| DoRA | −6%p | 0~−1% | −20~23% |
+
+모델이 작아 Full Fine-tuning의 비용도 충분히 감당할 수 있었고,
+비용을 줄이고 싶다면 Adapter보다 학습 범위를 좁히는 쪽이 효과적이었다.
+
+**PEFT가 빛나는 상황**
+
+- 모델이 너무 커서 Gradient와 Optimizer State를 메모리에 올릴 수 없을 때
+- 작업마다 작은 Adapter만 저장하고 바꿔 끼워야 할 때 (LoRA 22KB vs Full 2MB, Light 기준)
+
+---
+
+### Key Takeaway
+
+**파라미터 효율성이 반드시 학습 효율성을 의미하는 것은 아니다.**
+
+기술 자체의 장점보다 모델의 규모와 목적,
+학습 환경에 맞는 기술을 선택하는 것이 중요하다.
+
+---
+
+## References
+
+- 밑바닥부터 만들면서 배우는 LLM
+- [LoRA: Low-Rank Adaptation of Large Language Models](https://arxiv.org/abs/2106.09685)
+- [DoRA: Weight-Decomposed Low-Rank Adaptation](https://proceedings.mlr.press/v235/liu24bn.html)
+- [NSMC: Naver Sentiment Movie Corpus](https://github.com/e9t/nsmc)
