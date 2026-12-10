@@ -309,7 +309,7 @@ Basic
 
 ### 추가 분석. 그렇다면 정확도는 왜 낮았을까?
 
-팀원의 추가 실험에서 임베딩만 고정하거나 열어 보며 원인을 확인했다. ([BC 실험 기록](https://github.com/kylekim0868-cpu/mini-gpt-lab/blob/408c4b02588ec938ba32d477eb1a056632a1ce2b/experiments/RESULTS.md))
+추가 실험에서 임베딩만 고정하거나 열어 보며 원인을 확인했다. ([팀원(백찬님)의 추가 실험](https://github.com/kylekim0868-cpu/mini-gpt-lab/blob/408c4b02588ec938ba32d477eb1a056632a1ce2b/experiments/RESULTS.md))
 
 | Basic 모델 | 정확도 변화 |
 |---|---:|
