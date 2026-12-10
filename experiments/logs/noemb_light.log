@@ -1,0 +1,11 @@
+scale light | device mps | train 4000 / val 전체 / test 2000 | epochs 3 | LoRA r=8 alpha=16
+fft      lr=1e-03 seed=0 trainable=532,482 val 67.01% test 68.05% (10.9s)
+fft      lr=1e-03 seed=1 trainable=532,482 val 63.50% test 64.30% (9.6s)
+fft      lr=1e-03 seed=2 trainable=532,482 val 67.61% test 68.00% (15.0s)
+fft_noemb lr=1e-03 seed=0 trainable=396,290 val 61.16% test 61.60% (13.1s)
+fft_noemb lr=1e-03 seed=1 trainable=396,290 val 60.29% test 61.80% (18.2s)
+fft_noemb lr=1e-03 seed=2 trainable=396,290 val 61.72% test 61.65% (19.0s)
+
+method        lr  trainable       train         val        test val_loss   sec  seeds
+fft        1e-03    532,482 84.71±3.49 66.04±1.81 66.78±1.76    0.636  11.8 * n=3
+fft_noemb   1e-03    396,290 78.75±1.89 61.06±0.59 61.68±0.08    0.666  16.8 * n=3

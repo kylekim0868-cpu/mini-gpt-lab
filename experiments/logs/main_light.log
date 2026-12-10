@@ -1,0 +1,51 @@
+device mps | train 4000 / val 전체 / test 2000 | epochs 3 | LoRA r=8 alpha=16
+fft      lr=3e-04 seed=0 trainable=532,482 val 62.62% test 65.55% (6.1s)
+fft      lr=3e-04 seed=1 trainable=532,482 val 64.04% test 64.55% (6.3s)
+fft      lr=3e-04 seed=2 trainable=532,482 val 64.09% test 63.55% (6.2s)
+partial  lr=3e-04 seed=0 trainable=198,402 val 60.07% test 60.20% (6.1s)
+partial  lr=3e-04 seed=1 trainable=198,402 val 61.59% test 61.75% (6.1s)
+partial  lr=3e-04 seed=2 trainable=198,402 val 60.91% test 60.55% (8.8s)
+lora     lr=3e-04 seed=0 trainable=37,122 val 59.45% test 61.40% (12.0s)
+lora     lr=3e-04 seed=1 trainable=37,122 val 61.01% test 60.80% (11.7s)
+lora     lr=3e-04 seed=2 trainable=37,122 val 60.62% test 60.60% (11.7s)
+dora     lr=3e-04 seed=0 trainable=39,426 val 59.50% test 61.05% (12.7s)
+dora     lr=3e-04 seed=1 trainable=39,426 val 61.02% test 60.35% (12.9s)
+dora     lr=3e-04 seed=2 trainable=39,426 val 60.59% test 60.60% (13.2s)
+fft      lr=1e-03 seed=0 trainable=532,482 val 67.01% test 68.05% (6.2s)
+fft      lr=1e-03 seed=1 trainable=532,482 val 63.50% test 64.30% (6.4s)
+fft      lr=1e-03 seed=2 trainable=532,482 val 67.61% test 68.00% (5.9s)
+partial  lr=1e-03 seed=0 trainable=198,402 val 59.93% test 61.15% (5.7s)
+partial  lr=1e-03 seed=1 trainable=198,402 val 62.15% test 62.45% (6.7s)
+partial  lr=1e-03 seed=2 trainable=198,402 val 62.04% test 62.55% (5.4s)
+lora     lr=1e-03 seed=0 trainable=37,122 val 61.60% test 63.90% (10.0s)
+lora     lr=1e-03 seed=1 trainable=37,122 val 62.32% test 61.75% (9.1s)
+lora     lr=1e-03 seed=2 trainable=37,122 val 61.39% test 62.80% (7.6s)
+dora     lr=1e-03 seed=0 trainable=39,426 val 61.60% test 64.10% (13.3s)
+dora     lr=1e-03 seed=1 trainable=39,426 val 62.49% test 61.85% (13.2s)
+dora     lr=1e-03 seed=2 trainable=39,426 val 61.51% test 62.70% (13.0s)
+fft      lr=3e-03 seed=0 trainable=532,482 val 63.77% test 64.40% (6.1s)
+fft      lr=3e-03 seed=1 trainable=532,482 val 61.97% test 63.55% (6.8s)
+fft      lr=3e-03 seed=2 trainable=532,482 val 65.12% test 65.25% (6.6s)
+partial  lr=3e-03 seed=0 trainable=198,402 val 58.12% test 60.40% (6.9s)
+partial  lr=3e-03 seed=1 trainable=198,402 val 60.91% test 59.20% (5.6s)
+partial  lr=3e-03 seed=2 trainable=198,402 val 59.15% test 59.35% (6.5s)
+lora     lr=3e-03 seed=0 trainable=37,122 val 52.85% test 55.20% (11.3s)
+lora     lr=3e-03 seed=1 trainable=37,122 val 55.40% test 55.60% (9.6s)
+lora     lr=3e-03 seed=2 trainable=37,122 val 51.74% test 53.25% (8.8s)
+dora     lr=3e-03 seed=0 trainable=39,426 val 60.64% test 60.50% (13.2s)
+dora     lr=3e-03 seed=1 trainable=39,426 val 58.67% test 59.10% (13.2s)
+dora     lr=3e-03 seed=2 trainable=39,426 val 60.67% test 61.55% (13.3s)
+
+method        lr  trainable       train         val        test val_loss   sec  seeds
+fft        3e-04    532,482 75.00±0.67 63.58±0.68 64.55±0.82    0.640   6.2   n=3
+fft        1e-03    532,482 84.71±3.49 66.04±1.81 66.78±1.76    0.636   6.2 * n=3
+fft        3e-03    532,482 78.50±2.45 63.62±1.29 64.40±0.69    0.665   6.5   n=3
+partial    3e-04    198,402 69.42±0.94 60.86±0.62 60.83±0.66    0.657   7.0   n=3
+partial    1e-03    198,402 77.25±0.57 61.37±1.02 62.05±0.64    0.670   5.9 * n=3
+partial    3e-03    198,402 68.33±0.68 59.39±1.15 59.65±0.53    0.672   6.3   n=3
+lora       3e-04     37,122 63.92±1.01 60.36±0.66 60.93±0.34    0.659  11.8   n=3
+lora       1e-03     37,122 70.38±0.88 61.77±0.40 62.82±0.88    0.653   8.9 * n=3
+lora       3e-03     37,122 53.92±2.73 53.33±1.53 54.68±1.03    0.691   9.9   n=3
+dora       3e-04     39,426 63.79±1.02 60.37±0.64 60.67±0.29    0.659  12.9   n=3
+dora       1e-03     39,426 70.12±1.18 61.86±0.44 62.88±0.93    0.653  13.2 * n=3
+dora       3e-03     39,426 65.50±1.24 59.99±0.94 60.38±1.00    0.671  13.2   n=3

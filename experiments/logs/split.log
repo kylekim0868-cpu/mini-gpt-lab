@@ -1,0 +1,32 @@
+##### light body_ratio 0.1
+scale light | device mps | train 4000 / val 전체 / test 2000 | epochs 3 | LoRA r=8 alpha=16 | body_ratio 0.1
+fft_split lr=1e-03 seed=0 trainable=532,482 val 65.01% test 66.05% (6.3s)
+fft_split lr=1e-03 seed=1 trainable=532,482 val 66.05% test 66.20% (6.4s)
+fft_split lr=1e-03 seed=2 trainable=532,482 val 65.36% test 65.05% (6.4s)
+
+method        lr  trainable       train         val        test val_loss   sec  seeds
+fft_split   1e-03    532,482 72.83±1.89 65.47±0.43 65.77±0.51    0.622   6.4 * n=3
+##### light body_ratio 0.3
+scale light | device mps | train 4000 / val 전체 / test 2000 | epochs 3 | LoRA r=8 alpha=16 | body_ratio 0.3
+fft_split lr=1e-03 seed=0 trainable=532,482 val 67.64% test 68.85% (6.1s)
+fft_split lr=1e-03 seed=1 trainable=532,482 val 66.11% test 67.15% (5.8s)
+fft_split lr=1e-03 seed=2 trainable=532,482 val 68.04% test 68.85% (6.3s)
+
+method        lr  trainable       train         val        test val_loss   sec  seeds
+fft_split   1e-03    532,482 79.92±1.22 67.26±0.83 68.28±0.80    0.611   6.1 * n=3
+##### basic body_ratio 0.1
+scale basic | device mps | train 4000 / val 전체 / test 2000 | epochs 3 | LoRA r=8 alpha=16 | body_ratio 0.1
+fft_split lr=1e-03 seed=0 trainable=2,378,498 val 70.40% test 70.40% (27.3s)
+fft_split lr=1e-03 seed=1 trainable=2,378,498 val 67.40% test 68.85% (27.9s)
+fft_split lr=1e-03 seed=2 trainable=2,378,498 val 70.92% test 70.50% (28.3s)
+
+method        lr  trainable       train         val        test val_loss   sec  seeds
+fft_split   1e-03  2,378,498 84.58±1.95 69.57±1.55 69.92±0.76    0.621  27.8 * n=3
+##### basic body_ratio 0.3
+scale basic | device mps | train 4000 / val 전체 / test 2000 | epochs 3 | LoRA r=8 alpha=16 | body_ratio 0.3
+fft_split lr=1e-03 seed=0 trainable=2,378,498 val 70.76% test 70.70% (28.0s)
+fft_split lr=1e-03 seed=1 trainable=2,378,498 val 67.71% test 69.60% (28.8s)
+fft_split lr=1e-03 seed=2 trainable=2,378,498 val 71.38% test 71.25% (28.6s)
+
+method        lr  trainable       train         val        test val_loss   sec  seeds
+fft_split   1e-03  2,378,498 86.08±1.80 69.95±1.61 70.52±0.69    0.626  28.5 * n=3

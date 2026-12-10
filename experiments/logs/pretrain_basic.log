@@ -1,0 +1,10 @@
+BPE 학습 1030초
+encode 258초 | train 6,281개 / val 557개 sample
+파라미터 2,954,112 | 392 steps/epoch | device mps
+Ep 1 (Step 000000): Train loss 8.161, Val loss 8.162
+Ep 1 (Step 000200): Train loss 7.282, Val loss 7.303
+이 영화는가고가고.가고한이나이 이가고이해가고이해이가가고한지고도는가 이에가가 이나이가 이나의고도고한가
+Ep 2 (Step 000400): Train loss 7.196, Val loss 7.231
+Ep 2 (Step 000600): Train loss 6.741, Val loss 6.806
+이 영화는 영화! 아야.. 이러지. 정말.. 정말 잘 보고...너무너무너무너무너무너무너무너무너무너무너무너무너무너무너무너무너무너무너무 한다..정말 이지. 아야하고 이러운 영화라
+총 50초 | tokens seen 1,230,848 | train/val 8.161/8.162 -> 6.741/6.806

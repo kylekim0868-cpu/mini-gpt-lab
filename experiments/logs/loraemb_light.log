@@ -1,0 +1,19 @@
+scale light | device mps | train 4000 / val 전체 / test 2000 | epochs 3 | LoRA r=8 alpha=16
+lora     lr=3e-04 seed=0 trainable=37,122 val 59.45% test 61.40% (31.4s)
+lora     lr=3e-04 seed=1 trainable=37,122 val 61.01% test 60.80% (29.7s)
+lora     lr=3e-04 seed=2 trainable=37,122 val 60.62% test 60.60% (31.6s)
+lora_emb lr=3e-04 seed=0 trainable=173,314 val 61.92% test 63.70% (33.3s)
+lora_emb lr=3e-04 seed=1 trainable=173,314 val 63.26% test 62.85% (34.8s)
+lora_emb lr=3e-04 seed=2 trainable=173,314 val 63.11% test 62.50% (31.5s)
+lora     lr=1e-03 seed=0 trainable=37,122 val 61.60% test 63.90% (31.2s)
+lora     lr=1e-03 seed=1 trainable=37,122 val 62.32% test 61.75% (33.8s)
+lora     lr=1e-03 seed=2 trainable=37,122 val 61.39% test 62.80% (34.5s)
+lora_emb lr=1e-03 seed=0 trainable=173,314 val 68.60% test 68.90% (31.4s)
+lora_emb lr=1e-03 seed=1 trainable=173,314 val 69.07% test 69.85% (41.7s)
+lora_emb lr=1e-03 seed=2 trainable=173,314 val 68.89% test 69.60% (13.6s)
+
+method        lr  trainable       train         val        test val_loss   sec  seeds
+lora       3e-04     37,122 63.92±1.01 60.36±0.66 60.93±0.34    0.659  30.9   n=3
+lora       1e-03     37,122 70.38±0.88 61.77±0.40 62.82±0.88    0.653  33.2 * n=3
+lora_emb   3e-04    173,314 67.88±1.04 62.76±0.60 63.02±0.50    0.644  33.2   n=3
+lora_emb   1e-03    173,314 80.33±0.42 68.85±0.20 69.45±0.40    0.599  28.9 * n=3
