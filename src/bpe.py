@@ -29,6 +29,14 @@ def get_pair_counts(ids: list[int]) -> dict[tuple[int, int], int]:
 
     힌트: zip(ids, ids[1:])를 쓰면 인접 쌍을 순회할 수 있습니다.
     """
+    counts = {}
+    for pair in zip(ids, ids[1:]):
+        # (✘) 이렇게 작성하면 KeyError를 반환한다. 해당 키가 counts 딕셔너리에 존재하지 않기 때문에
+        # counts[pair] += 1
+        # (o) get()함수를 사용해 해당 키가 없다면 인자의 키를 지정해준다.
+        counts[pair] = counts.get(pair, 0)+1
+    return counts
+
     raise NotImplementedError("get_pair_counts를 구현하세요.")
 
 
@@ -45,23 +53,41 @@ def merge_pair(ids: list[int], pair: tuple[int, int], new_id: int) -> list[int]:
     - 왼쪽부터 훑으면서 매칭되면 두 칸을 건너뜁니다. 겹쳐서 치환하면 안 됩니다.
     - 입력 리스트를 제자리에서 수정하지 말고 새 리스트를 반환하세요.
     """
+    result = []
+    # while문을 사용하여 i(인덱스)를 제어하기 편하도록 한다.
+    # i가 ids의 길이을 초과하면 while문 종료
+    i = 0
+    while i<len(ids):
+        # ids의 인접한 쌍이 pair와 일치한다면 result배열에 new_id 추가
+        if i<len(ids)-1 and pair == (ids[i], ids[i+1]):
+            result.append(new_id)
+            i += 2
+        # ids의 인접한 쌍이 pair와 일치하지 않는다면 result 배열에 인접한 쌍 중에 앞의 원소를 result배열에 append()
+        else: 
+            result.append(ids[i])
+            i += 1
+    return result
     raise NotImplementedError("merge_pair를 구현하세요.")
 
 
 class BPETokenizer:
     def __init__(self, vocab_size: int = 3000):
-        self.vocab_size = vocab_size
+        self.vocab_size = vocab_size # 단어의 최대 개수
         self.id_to_token: dict[int, bytes] = {}
         self.token_to_id: dict[bytes, int] = {}
-        self.merges: list[tuple[int, int]] = []
-        self._init_special_tokens()
+        self.merges: list[tuple[int, int]] = [] # 특정 Pair를 조회하는 것이 아니라 학습된 병합 규칙을 처음부터 순서대로 적용한다면, 딕셔너리의 O(1) 조회 성능이 불필요
+        self._init_special_tokens() 
 
     def _init_special_tokens(self):
         self.id_to_token, self.token_to_id, self.merges = {}, {}, []
+        # 이미 정의된 Special Token과 ID의 매핑 관계를 Vocabulary에 등록하는 과정
         for tok, idx in SPECIAL_IDS.items():
-            b = tok.encode("utf-8")
-            self.id_to_token[idx] = b
-            self.token_to_id[b] = idx
+            b = tok.encode("utf-8") # SPECIAL_IDS 딕셔녀리의 키값을 "<pad>", "<unk>", "<bos>", "<eos>" 인코딩하여 Byte화 시키는 과정
+            self.id_to_token[idx] = b # self.id_to_token 딕셔너리에 Key = idx / Value = 인코딩한 값
+            self.token_to_id[b] = idx # self.token_to_id 딕셔너리에 Key = 인코딩한 값 / Value = idx ex) "<pad>" -> id = 0 / .. / "<eos>" -> id = 3
+        # 1 Byte로 표현할 수 있는 256개의 값(0~255)을 순회
+        # Special Token이 ID 0~3을 차지하고 있기 때문에
+        # Byte Token에는 4~259의 ID를 할당
         for v in range(NUM_BYTES):
             idx = BYTE_OFFSET + v
             b = bytes([v])
@@ -94,9 +120,33 @@ class BPETokenizer:
         따라서 merges의 순서와 새 ID 규칙이 어긋나면 encode 결과가 달라집니다.
         """
         self._init_special_tokens()
-        ids = [b + BYTE_OFFSET for b in corpus.encode("utf-8")]
+        # 위치로 따지면 259 다음인 260번부터 corpus를 인코딩한 토큰들의 변환값이 할당됨
+        # test_bpe.py의 CORPUS = "aaabdaaabac" 
+        ids = [b + BYTE_OFFSET for b in corpus.encode("utf-8")] # ids = [101, 101, 101, 102, 104, 101, 101, 101, 102, 101, 103]
+
         while len(self.id_to_token) < self.vocab_size:
-            raise NotImplementedError("BPETokenizer.train의 병합 루프를 구현하세요.")
+            # get_pair_counts()로 pair개수 추출
+            counts = get_pair_counts(ids)
+            # counts가 None이라면 종료
+            if not counts:
+                break   
+            # 가장 자주 나온 Pair담기. 동률이라면 만약에 ID가 적은 수부터 담기
+            best_pair = max(counts, key=lambda p: (counts[p], -p[0], -p[1]))
+            # 가장 자주 나온 빈도 수 < 2 -> 종료
+            if counts[best_pair] < 2:
+                break
+            # 새로운 ID 부여
+            new_id = len(self.id_to_token) # 실제 인덱스는 (딕셔너리 길이-1)이기 때문에 새로운 ID는 len()을 사용해서 구한다
+            # 병합된 쌍을 다시 ids(입력 시퀀스)에 갱신
+            ids = merge_pair(ids, best_pair, new_id)
+            # 자주 나온 Pair의 Bytes를 합쳐서 새로운 ID에 값으로 할당
+            self.id_to_token[new_id] = (self.id_to_token[best_pair[0]]+ self.id_to_token[best_pair[1]])
+            # 병합된 토큰에 새로운 ID 부여
+            self.token_to_id[(self.id_to_token[best_pair[0]]+ self.id_to_token[best_pair[1]])] = new_id
+            # 병합 과정을 기록하는 self.merges에 Key = best_pair / Value = new_id ex) (a,a): 260
+            self.merges.append(best_pair)
+
+            # raise NotImplementedError("BPETokenizer.train의 병합 루프를 구현하세요.")
         return self
 
     def save(self, path):
