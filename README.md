@@ -1,8 +1,8 @@
 # Mini GPT
 
-### 적은 파라미터가 항상 더 효율적일까?
+### 줄인 건 파라미터였을까, 비용이었을까?
 
-**Decoder-only GPT 직접 구현 | LoRA · DoRA | Fine-tuning Trade-off 검증**
+**Mini GPT에서 LoRA · DoRA · Fine-tuning 범위를 직접 측정하다**
 
 `Python` `PyTorch` `Transformer` `BPE` `LoRA` `DoRA` `NSMC`
 
