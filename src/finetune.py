@@ -136,7 +136,7 @@ def last_token_logits(model, input_batch, pad_token_id=0):
     last = (valid_len - 1).clamp(min=0)
 
     batch_idx = torch.arange(input_batch.size(0), device=input_batch.device)
-    return logits[batch_idx, last]    
+    return logits[batch_idx, last]
 
 def calc_accuracy_loader(data_loader, model, device, num_batches=None, pad_token_id=0):
     model.eval()

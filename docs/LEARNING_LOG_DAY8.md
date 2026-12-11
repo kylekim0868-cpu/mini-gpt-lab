@@ -89,7 +89,7 @@ Output Head는 특징 차원 C를 변환하는 행렬곱 연산이고, last_toke
 
 하지만 기존에 학습한 문맥 표현 능력을 유지하면서 새로운 작업에 필요한 부분만 조정하는 것이 주된 목적임.
 
-Output Head만 학습하는 경우와 마지막 TransformerBlock까지 학습하는 경우를 비교하면서, 분류 방법만 변경하는 것과 특징 표현 자체를 변경하는 것의 차이를 확인함.
+Output Head만 학습하는 경우와 마지막 TransformerBlock까지 학습하는 경우를 개념적으로 비교해 보며, 분류 방법만 변경하는 것과 특징 표현 자체를 변경하는 것의 차이를 이해함. (두 경우의 정확도를 실제로 비교하는 실험은 하지 않음)
 
 #### 3-3. 감성 분류 학습과 기존 언어 생성 능력
 
@@ -114,7 +114,7 @@ Day 8에서는 각 문장의 마지막 non-pad 위치를 찾아 해당 위치의
 | 과제 명세 및 finetune.py 주석 | 구현 범위와 학습 대상 계층 | 두 TODO 함수 구현 |
 | finetune.py | Padding과 감성 분류 Loss | Dataset 및 Loss 함수의 흐름 확인 |
 | AI | Backbone과 Output Head의 역할 | Day 7과 Day 8의 Shape 비교 |
-| AI | 파라미터 동결과 Fine-tuning | Head만 학습하는 경우와 비교 |
+| AI | 파라미터 동결과 Fine-tuning | Head만 학습하는 경우와 개념적으로 비교, 학습 parameter 수 계산 |
 | AI | 은닉 표현과 Logits의 차이 | 작은 행렬을 이용한 Linear 연산 |
 | AI | 마지막 non-pad 위치 선택 | 작은 입력을 이용한 인덱스 계산 |
 | AI | 감성 분류와 기존 언어 생성 능력 | 학습 목적과 가중치 갱신 방향 비교 |
@@ -214,3 +214,18 @@ Greedy Decoding은 마지막 위치에서 가장 높은 점수의 다음 토큰 
 - 감성 분류의 목적은 긍정적인 단어를 생성하는 것이 아니라 문장의 긍정·부정을 판단하는 것임.
 - 기존 언어 생성 능력이 저하될 가능성도 있으며, 이는 Catastrophic Forgetting(파국적 망각)과 관련이 있음.
 - 이번 과제에서는 Output Head 자체를 교체하므로 교체된 상태에서는 다음 토큰을 생성할 수 없음.
+
+### 6. 노트북 실행 결과
+
+gpt-lab.ipynb에서 사전 학습한 backbone으로 감성 분류를 실행한 결과임. 정확도는 평가마다 앞쪽 5 batch(train 80문장, val 320문장)로 계산함.
+
+| Backbone | 학습 parameter / 전체 | 데이터 | Epoch | Train acc | Val acc |
+|---|---|---|---|---|---|
+| Smoke | 50,050 / 121,090 | train 2,000 · val 500 | 2 | 55.00% | 49.69% |
+| Light | 198,402 / 532,482 | train 4,000 · val 800 | 3 | 77.50% | 59.69% |
+
+- Smoke의 학습 parameter 50,050은 마지막 TransformerBlock 49,792 + Final LayerNorm 128 + 새 Output Head 130(64×2+2)과 일치함. 위의 학습 범위 표대로 동결과 해제가 적용된 것을 확인함.
+- Smoke backbone은 val 정확도 49.69%로 무작위 추측 수준임. 사전 학습이 거의 되지 않아(1 epoch, 깨진 문장 생성) 쓸 만한 문맥 표현이 없었던 것으로 보임.
+- Light backbone은 val 59.69%로 Smoke보다 약 10%p 높음. 같은 분류 방식이라도 backbone의 사전 학습 정도가 결과를 좌우함.
+- Light는 train 정확도가 50% → 77.5%로 오르는 동안 val은 56.6% → 59.7%에 그쳤고, val loss도 ln 2(0.693) 근처에 머묾. 3 epoch째에는 과적합 신호가 보임.
+- Padding 불변성 검증: 같은 문장에 padding 길이만 다르게(2개, 8개) 붙였을 때 `last_token_logits` 결과는 동일(True), 교재식 `[:, -1, :]` 결과는 달라짐(False).
